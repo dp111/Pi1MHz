@@ -55,6 +55,8 @@ void audio_commit(uint32_t frames) { (void)frames; }
 static const audio_producer_t *audio_owner;   /* the synth renders from the "IRQ" */
 void audio_claim(const audio_producer_t *p) { audio_owner = p; }
 bool audio_owner_is(const audio_producer_t *p) { return audio_owner == p; }
+bool audio_irq_parked(void) { return false; }
+void audio_irq_wake(void) { }
 bool audio_out_is_hdmi(void) { return false; }
 bool rpi_audio_beeb_muted(void) { return false; }
 
@@ -125,7 +127,7 @@ static void poll(void)
       polls[i]();
    /* The audio interrupt: an IRQ-driven producer renders its block */
    if (audio_owner && audio_owner->render)
-      audio_owner->render();
+      (void)audio_owner->render();
 }
 
 /* One loud channel on the Music 5000: the capture only starts at the first

@@ -167,14 +167,19 @@ typedef struct {
                                  AUDIO_DMA_FRAMES. A synth wants small
                                  blocks (latency); a player with a deep
                                  ring wants big ones (SD latency spikes) */
-   void (*render)(void);      /* non-NULL: the producer is IRQ-driven.
+   bool (*render)(void);      /* non-NULL: the producer is IRQ-driven.
                                  audio_irq_service() calls it from the
                                  sink's block-complete interrupt to fill
                                  the ring (audio_write_ptr/audio_commit,
                                  up to latency_frames), then packs that
                                  straight into the free DMA buffer; the
                                  main-loop pump leaves it alone.  It runs
-                                 in IRQ context: no printf, no FatFs. */
+                                 in IRQ context: no printf, no FatFs.
+                                 Returns false for a block of exact
+                                 silence with nothing about to sound: two
+                                 in a row park the interrupt (both DMA
+                                 buffers then replay silence) until the
+                                 producer calls audio_irq_wake(). */
    bool mono;                 /* producer writes the SAME full-scale sample
                                  to L and R: the Beeb pin takes it directly
                                  instead of summing (which would clip) */
@@ -186,6 +191,10 @@ void audio_claim(const audio_producer_t *p);
 /* From IRQHandler_main: acknowledge the sinks' DMA block interrupts and,
    for an IRQ-driven owner (render set), render and pack the next block. */
 void audio_irq_service(void);
+/* An IRQ-driven producer about to sound again: restart its interrupt if
+   silence parked it.  Main loop; cheap when not parked. */
+void audio_irq_wake(void);
+bool audio_irq_parked(void);
 /* Give it back (no-op unless p is the owner). The sink keeps running. */
 void audio_release(const audio_producer_t *p);
 bool audio_owner_is(const audio_producer_t *p);

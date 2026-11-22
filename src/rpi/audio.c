@@ -62,6 +62,9 @@ NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb hdm
 static dma_sink_t pwm_sink  = { .chan = RPI_DMA5Base, .chan_no = 5, .cb = pwm_cb,  .permap = 5 };
 static dma_sink_t hdmi_sink = { .chan = RPI_DMA4Base, .chan_no = 4, .cb = hdmi_cb, .permap = HDMI_AUDIO_DREQ };
 
+static volatile bool irq_parked;      /* silence: the active sink's DMA IRQ is off */
+static uint32_t quiet_blocks;         /* silent blocks in a row from the IRQ producer */
+
 static size_t dma_free_space(dma_sink_t *s)
 {
    uint32_t src = s->chan->SRC_ADR;
@@ -380,6 +383,8 @@ static void claim(const audio_producer_t *p)
       pwm_start(p->rate, sink == SINK_PWM ? frames : AUDIO_DMA_FRAMES);
    if (sink == SINK_PWM)
       active = &pwm_sink;
+   irq_parked = false;
+   quiet_blocks = 0;
    dma_irq_route(active);
    /* The core drains the ring from the idle loop itself, whoever the
       producer is (registration is idempotent). */
@@ -553,10 +558,39 @@ void audio_irq_service(void)
       hdmi_sink.chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;
 
    const audio_producer_t *o = owner;
-   if (active && o && o->render) {
-      o->render();
+   if (active && o && o->render && !irq_parked) {
+      bool sounding = o->render();
       pump(active, NULL);
+      /* Two silent blocks fill both DMA buffers with silence, which the
+         DMA then replays by itself: the interrupt can stop until the
+         producer wakes it (an idle synth then costs no IRQs at all). */
+      quiet_blocks = sounding ? 0u : quiet_blocks + 1u;
+      if (quiet_blocks >= 2u) {
+         irq_parked = true;
+         dma_irq_route(NULL);
+      }
    }
+}
+
+void audio_irq_wake(void)
+{
+   if (!irq_parked)
+      return;
+   unsigned int cpsr = _disable_irq_cspr();
+   if (irq_parked && active) {
+      irq_parked = false;
+      quiet_blocks = 0;
+      /* The DMA replayed silence while parked: not underruns */
+      active->stalled = true;
+      active->buffer_state = 0;
+      dma_irq_route(active);          /* its INT is pending: renders at once */
+   }
+   _set_interrupts(cpsr);
+}
+
+bool audio_irq_parked(void)
+{
+   return irq_parked;
 }
 
 static void pump(dma_sink_t *s, volatile const bool *abort)

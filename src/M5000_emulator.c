@@ -201,7 +201,7 @@ static int32_t M5000_s16_scale;
    so pitch is preserved by scaling every channel's phase increment by
    125/128 (m5000_freq_mul below); the error is under 1 LSB of the
    24-bit accumulator, well below a cent. */
-static void m5000_render(void);
+static bool m5000_render(void);
 
 /* Frames per DMA block, and so the latency: the synth renders each block
    from the sink's interrupt as the DMA starts on the other one, so a
@@ -267,6 +267,21 @@ static void M5000_gain(void) {
    only a Beeb register write can change that - so the whole block's worth
    of channel updates can be skipped.  This is the resting state: the
    Music 5000 costs nothing until something plays through it. */
+/* True when nothing can sound until the Beeb writes an amplitude: every
+   channel's latched amplitude and amplitude register are zero and no
+   modulation is on.  (synth_running() is the stricter "frozen" test; a
+   tune usually ends with frequencies still set, which this ignores.) */
+static bool synth_silent(const struct synth *s)
+{
+   if (s->modulate | s->modulate_hi)
+      return false;
+   const uint8_t *c = s->ram + I_WFTOP;
+   for (int i = 0; i < 16; i++, c++)
+      if (s->amplitude[i] | AMP(c) | (CTL(c) & 0x20))
+         return false;
+   return true;
+}
+
 static bool synth_running(const struct synth *s)
 {
    if (s->modulate | s->modulate_hi)   /* stale bank select - take the slow path */
@@ -721,15 +736,21 @@ static void music5000_emulate(void)
    if (!audio_owner_is(&m5000_producer)) {
       uint32_t space;
       (void)audio_write_ptr(&m5000_producer, &space);
+   } else if (audio_irq_parked() &&
+              (record || !synth_silent(&m5000) || !synth_silent(&m3000))) {
+      audio_irq_wake();               /* silence parked the interrupt: a note is coming */
    }
 }
 
 /* IRQ context (audio_irq_service): render one block into the ring.  Not
-   the audio owner (the video player has the output): nothing. */
-static void m5000_render(void)
+   the audio owner (the video player has the output): nothing.  Returns
+   false for a block of exact zeros with both synths silent and no
+   recording: the core may then park the interrupt (audio_irq_wake). */
+static bool m5000_render(void)
 {
    uint32_t space;
    int16_t *bufptr = audio_write_ptr(&m5000_producer, &space);
+   int16_t any = 0;
    if (bufptr && space)
    {
       for (uint32_t left = space; left != 0; ) {
@@ -762,11 +783,13 @@ static void m5000_render(void)
             music5000_store_sample(sl, sr, bufptr);
             if (record)
                store_samples(sl, sr);
+            any |= (int16_t)(bufptr[0] | bufptr[1]);
             bufptr += 2;
          }
       }
       audio_commit(space);
    }
+   return any != 0 || record || !synth_silent(&m5000) || !synth_silent(&m3000);
 }
 
 /* SD card eject (filesystemEject): a recording in progress is stopped, and
