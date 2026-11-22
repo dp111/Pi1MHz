@@ -98,15 +98,25 @@ arm_irq_handler:
     // code.  Nothing here declares floating point - the compiler reaches for
     // spare VFP registers on its own - so this cannot be kept safe by
     // inspecting the C, and a rebuild can reintroduce it anywhere.
-    // d8-d15 are callee-saved and the generated code pushes those itself, so
-    // d0-d7 plus FPSCR is the whole of what is at risk.  r1 is pushed purely
-    // to keep the stack 8-byte aligned for the call.
+    // d8-d15 are callee-saved and the generated code pushes those itself.
+    // On a 16-register VFP (kernel.img) d0-d7 plus FPSCR is then the whole
+    // of what is at risk; with NEON (kernel7/kernel7a7) d16-d31 are
+    // caller-saved too, and GCC uses them unasked: vdu_23, reached from
+    // here, zeroes q8 (d16-d17), as do process_request, the TLS and hash
+    // code in the main loop - 2890 instructions in the 3B+ kernel.  r1 is
+    // pushed purely to keep the stack 8-byte aligned for the call.
     vpush   {d0-d7}
+#if defined(__ARM_NEON)
+    vpush   {d16-d31}
+#endif
     vmrs    r0, fpscr
     push    {r0, r1}
     bl      IRQHandler_main
     pop     {r0, r1}
     vmsr    fpscr, r0
+#if defined(__ARM_NEON)
+    vpop    {d16-d31}
+#endif
     vpop    {d0-d7}
     ldm     sp!, {r0, r1, r2, r3, ip, pc}^
 
