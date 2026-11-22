@@ -88,6 +88,7 @@ Use https://wavedrom.com/editor.html
 #include "BeebSCSI/filesystem.h"
 #include "fsroute.h"			/* the WAV on the card, the USB drive or the share */
 #include "M5000_emulator.h"
+#include "m5000_filter.h"
 #include "rpi/byteorder.h"
 #include "BeebSCSI/fatfs/ff.h"
 
@@ -397,9 +398,38 @@ static inline int16_t music5000_to_s16(int v, int32_t *err, int *clip)
    return (int16_t)out;
 }
 
+/* M5000_Filter=hardware: the real unit's analogue output stage, as two
+   biquads per channel (m5000_filter.h, generated from its schematic by
+   tools/make_m5000_filter.py), on the mix before the gain.  NULL = off. */
+static const m5000_biquad_t *m5000_filter;
+static int32_t m5000_filter_state[2][2][4];   /* [L/R][biquad]: x1 x2 y1 y2 */
+
+static inline int32_t m5000_biquad(const m5000_biquad_t *q, int32_t *st, int32_t x)
+{
+   int64_t acc = (int64_t)q->b[0] * x + (int64_t)q->b[1] * st[0] + (int64_t)q->b[2] * st[1]
+               - (int64_t)q->a[0] * st[2] - (int64_t)q->a[1] * st[3];
+   int32_t y = (int32_t)((acc + (1 << (M5000_FILTER_Q - 1))) >> M5000_FILTER_Q);
+   st[1] = st[0];
+   st[0] = x;
+   st[3] = st[2];
+   st[2] = y;
+   return y;
+}
+
+static inline int m5000_filter_run(int v, int32_t st[2][4])
+{
+   v = m5000_biquad(&m5000_filter[0], st[0], v);
+   return m5000_biquad(&m5000_filter[1], st[1], v);
+}
+
 static void music5000_store_sample(int sl, int sr, int16_t *out)
 {
    int clip = 0;
+
+   if (m5000_filter) {
+      sl = m5000_filter_run(sl, m5000_filter_state[0]);
+      sr = m5000_filter_run(sr, m5000_filter_state[1]);
+   }
 
    out[0] = music5000_to_s16(sl, &M5000_left_error,  &clip);
    out[1] = music5000_to_s16(sr, &M5000_right_error, &clip);
@@ -768,6 +798,13 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
       m5000_freq_mul = 128;
    }
    m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
+   {
+      const char *f = config_get("M5000_Filter");
+      m5000_filter = (f && strcasecmp(f, "hardware") == 0)
+                   ? (m5000_producer.rate == 48000 ? m5000_filter_48000 : m5000_filter_46875)
+                   : NULL;
+      memset(m5000_filter_state, 0, sizeof m5000_filter_state);
+   }
    audio_claim(&m5000_producer);
 
    // register polling function

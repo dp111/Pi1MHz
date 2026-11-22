@@ -32,6 +32,19 @@ if the output clips; to fix the gain and switch auto-scaling off, add
 1000 to the value - for example `M5000_Gain=1016` means gain 16 with
 auto-scaling disabled.
 
+A real Music 5000 filters its output, which takes the edge off the high
+notes. To sound like one, add:
+
+```
+M5000_Filter=hardware
+```
+
+It matches the real unit's filter to within a fraction of a decibel
+across the audible range at the Pi's own outputs (a Pi 3's headphone jack,
+HDMI).  Through the Beeb's audio, the Beeb's own circuit adds its colouring
+on top, as it does to everything.  The default, `off`, plays the
+unfiltered sound as before.
+
 ### Recording to a WAV file
 
 Pi1MHz can capture Music 5000 output straight to a file on the SD

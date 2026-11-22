@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# make_m5000_filter.py - makes src/m5000_filter.h, the Music 5000 output filter
+# (M5000_Filter=hardware), from the real unit's schematic.
+#
+# The output stage (schematic: stardot, hoglet, file id 95262; right channel,
+# left identical):
+#   - the DAC's complementary current outputs into 1k || 22nF each (R25/C19,
+#     R27/C20);
+#   - a TL072 difference amplifier, 15k all round, 3n3 across R30 and R29;
+#   - a Sallen-Key low-pass, R31 = R32 = 15k, C23 = C24 = 3n3, gain 1.5;
+#   - 1k to the DIN socket.  No series capacitor: DC-coupled.
+# Measured on a real M5000 (2026-11-22, UMC1820): within 0.6/1.1 dB of this
+# model from 100 Hz to 18 kHz.
+#
+# Method:
+#   1. solve the stage by nodal analysis, then fit two real poles plus one
+#      complex pair to it (better than 0.05 dB);
+#   2. map the poles to z by z = exp(sT) (matched-z);
+#   3. fit a 3-tap numerator so that the digital magnitude, times the hold of
+#      the output it will drive, equals the real unit's: the analogue stage
+#      times the real DAC's sample-and-hold at 46875 Hz.  The Pi's PWM holds
+#      each sample like the real DAC, so at 46875 Hz the target is the
+#      analogue stage alone; HDMI has no hold, so at 48000 Hz the target keeps
+#      the real DAC's.  (A plain bilinear transform is 5 dB too dull at
+#      10 kHz and 26 dB at 18 kHz.)
+#   4. split into two biquads of unity DC gain, quantise to Q2.29, and check
+#      the quantised filter against the target.
+#
+# Needs numpy and scipy.  Usage: tools/make_m5000_filter.py > src/m5000_filter.h
+
+import sys
+import numpy as np
+from scipy.optimize import least_squares
+
+M5000_RATE = 46875.0
+Q = 29
+
+
+def stage(f):
+    """The analogue output stage, normalised to 0 dB at DC."""
+    def raw(f):
+        s = 2j * np.pi * f
+        r_dac, c_dac, r, c = 1e3, 22e-9, 15e3, 3.3e-9
+        y_a = 1 / r_dac + s * c_dac           # each DAC output's load
+        y_p = 1 / r + s * c                   # R29 || C21 to ground
+        y_f = 1 / r + s * c                   # R30 || C22, the feedback
+        # unknowns: V(A), V(B), V(+), V(out); DAC current +1 into A, -1 into B
+        m = np.array([[y_a + 1 / r, 0, -1 / r, 0],
+                      [0, y_a + 1 / r, -1 / r, 0],
+                      [0, -1 / r, 1 / r + y_p, 0],
+                      [-1 / r, 0, 1 / r + y_f, -y_f]], dtype=complex)
+        v1 = np.linalg.solve(m, np.array([1, -1, 0, 0], dtype=complex))[3]
+        w0, k = 1 / (r * c), 1 + 15e3 / 30e3
+        qf = 1 / (3 - k)
+        return v1 * k * w0 ** 2 / (s * s + s * w0 / qf + w0 * w0)
+    return raw(f) / raw(1.0)
+
+
+def fit_poles():
+    f = np.logspace(1, np.log10(40000), 300)
+    s = 2j * np.pi * f
+    h = np.array([stage(x) for x in f])
+
+    def model(p):
+        w1, w2, w0, qf = p
+        return 1 / ((s / w1 + 1) * (s / w2 + 1)) * w0 ** 2 / (s * s + s * w0 / qf + w0 * w0)
+
+    def resid(p):
+        m = model(p)
+        return np.concatenate([20 * np.log10(np.abs(m) / np.abs(h)), 5 * np.angle(m / h)])
+
+    p = least_squares(resid, [2e4, 5e4, 2e4, 0.67],
+                      bounds=([1e3, 1e3, 1e3, 0.3], [1e7, 1e7, 1e6, 3])).x
+    err = np.max(np.abs(20 * np.log10(np.abs(model(p)) / np.abs(h))))
+    w1, w2, w0, qf = p
+    return [-w1, -w2] + list(np.roots([1, w0 / qf, w0 * w0])), p, err
+
+
+def design(fs, output_holds):
+    poles, p, fit_err = fit_poles()
+    zp = np.exp(np.array(poles) / fs)
+    pair_real = np.real(np.poly(zp[:2]))          # 1, a1, a2: the two real poles
+    pair_cplx = np.real(np.poly(zp[2:]))          # the Sallen-Key pair
+    a = np.polymul(pair_real, pair_cplx)
+
+    f = np.linspace(20, 20000, 500)
+    target = np.abs([stage(x) for x in f]) * np.abs(np.sinc(f / M5000_RATE))
+    if output_holds:
+        target = target / np.abs(np.sinc(f / fs))
+    zinv = np.exp(-2j * np.pi * f / fs)
+
+    def resp(b, a_):
+        return np.polyval(b[::-1], zinv) / np.polyval(a_[::-1], zinv)
+
+    def resid(b):
+        w = np.where(f < 15000, 1.0, 0.3)
+        return 20 * np.log10(np.abs(resp(b, a)) / target) * w
+
+    b = least_squares(resid, [np.sum(a) / 3] * 3).x
+    # two biquads, each 0 dB at DC: the fitted numerator goes with the real
+    # pair, a plain gain with the complex pair
+    b1 = b / (np.sum(b) / np.sum(pair_real))
+    b2 = np.array([np.sum(pair_cplx), 0.0, 0.0])
+    sos = [(b1, pair_real), (b2, pair_cplx)]
+
+    def quant(x):
+        return int(round(x * (1 << Q)))
+
+    qsos = [([quant(v) for v in bb], [quant(v) for v in aa[1:]]) for bb, aa in sos]
+    h = np.ones_like(zinv)
+    for bb, aa in qsos:
+        bq = np.array(bb) / (1 << Q)
+        aq = np.concatenate([[1.0], np.array(aa) / (1 << Q)])
+        h = h * resp(bq, aq)
+    hold = np.abs(np.sinc(f / fs)) if output_holds else 1.0
+    real = np.abs([stage(x) for x in f]) * np.abs(np.sinc(f / M5000_RATE))
+    err = 20 * np.log10(np.abs(h) * hold / real)
+    return qsos, p, fit_err, err, f
+
+
+def main():
+    out = sys.stdout
+    out.write("/* m5000_filter.h - GENERATED by tools/make_m5000_filter.py: do not edit.\n"
+              "   The real Music 5000's output stage as two biquads, Q2.%d, per output\n"
+              "   rate.  See the generator for the schematic and the method. */\n\n" % Q)
+    out.write("#ifndef M5000_FILTER_H\n#define M5000_FILTER_H\n\n#include <stdint.h>\n\n")
+    out.write("#define M5000_FILTER_Q %d\n\n" % Q)
+    out.write("typedef struct { int32_t b[3]; int32_t a[2]; } m5000_biquad_t;\n\n")
+    for fs, holds, name in ((46875, True, "46875"), (48000, False, "48000")):
+        qsos, p, fit_err, err, f = design(float(fs), holds)
+        w1, w2, w0, qf = p
+        out.write("/* %d Hz (%s): analogue fit %.0f Hz, %.0f Hz, f0 %.0f Hz Q %.3f (%.3f dB);\n"
+                  "   quantised filter vs the real unit: max %.2f dB to 10 kHz, %.2f dB to 20 kHz */\n"
+                  % (fs, "PWM, holds each sample" if holds else "HDMI, no hold",
+                     w1 / 2 / np.pi, w2 / 2 / np.pi, w0 / 2 / np.pi, qf, fit_err,
+                     np.max(np.abs(err[f <= 10000])), np.max(np.abs(err))))
+        out.write("static const m5000_biquad_t m5000_filter_%s[2] = {\n" % name)
+        for bb, aa in qsos:
+            out.write("   { { %d, %d, %d }, { %d, %d } },\n" % (bb[0], bb[1], bb[2], aa[0], aa[1]))
+        out.write("};\n\n")
+    out.write("#endif\n")
+
+
+if __name__ == "__main__":
+    main()
