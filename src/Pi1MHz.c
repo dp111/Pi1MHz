@@ -641,7 +641,19 @@ static void init_emulator(void) {
    Pi1MHz_polls_max = 0;
 
    memset(&Pi1MHz->callback_table[0], 0, Pi1MHz_CB_SIZE);
-   memset(&Pi1MHz->Memory[0],0,sizeof(Pi1MHz->Memory)); // Clear FRED and JIM memory
+   /* FRED and JIM are cleared for a fresh Beeb: a cold boot and every BBC
+      reset.  Not on the first init after a kernel.now: the Beeb has not
+      reset, and hooks it installed live in FRED with operands only it
+      wrote - the screen redirector's WRCHV stub at &FCA0 jumps on to the
+      vector the Beeb saved in &FCA4/5, and the copy cursor's REMV/INSV
+      stubs likewise.  Cleared, the Beeb's next character jumped to &0000
+      and the Master hung.  The emulator inits below rewrite their own
+      bytes either way. */
+   static bool first_init = true;
+   const bool keep_bus_memory = first_init && RPI_ChainBooted();
+   first_init = false;
+   if (!keep_bus_memory)
+      memset(&Pi1MHz->Memory[0],0,sizeof(Pi1MHz->Memory)); // Clear FRED and JIM memory
    /* The JIM fields live in the same fixed struct and nothing else clears
       them: with Rampage disabled (Rampage_addr=-1) they would hold whatever
       the previous kernel or the boot left there, and the "no JIM RAM" tests
@@ -650,8 +662,10 @@ static void init_emulator(void) {
    Pi1MHz->JIM_ram = NULL;
    Pi1MHz->JIM_ram_size = 0;
 
-   for(int i=255; i>=0; i--)
-      Pi1MHz_Memory_VPU[i]=0;             // Clear VPU ram.
+   /* The copy the VPU serves the Beeb's reads from: kept with the above */
+   if (!keep_bus_memory)
+      for(int i=255; i>=0; i--)
+         Pi1MHz_Memory_VPU[i]=0;          // Clear VPU ram.
    /* Launch the VPU bus handler ONCE.  init_emulator runs again on every
       Beeb reset, and TAG_LAUNCH_VPU1 against a VPU1 that is already running
       the poll loop does not reliably restart it (measured 2026-09-10: after
