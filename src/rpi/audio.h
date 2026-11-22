@@ -167,6 +167,14 @@ typedef struct {
                                  AUDIO_DMA_FRAMES. A synth wants small
                                  blocks (latency); a player with a deep
                                  ring wants big ones (SD latency spikes) */
+   void (*render)(void);      /* non-NULL: the producer is IRQ-driven.
+                                 audio_irq_service() calls it from the
+                                 sink's block-complete interrupt to fill
+                                 the ring (audio_write_ptr/audio_commit,
+                                 up to latency_frames), then packs that
+                                 straight into the free DMA buffer; the
+                                 main-loop pump leaves it alone.  It runs
+                                 in IRQ context: no printf, no FatFs. */
    bool mono;                 /* producer writes the SAME full-scale sample
                                  to L and R: the Beeb pin takes it directly
                                  instead of summing (which would clip) */
@@ -175,6 +183,9 @@ typedef struct {
 /* Become the producer. Supersedes whoever held it: their audio_write_ptr()
    returns NULL from now on. Re-programs the sink if the rate changed. */
 void audio_claim(const audio_producer_t *p);
+/* From IRQHandler_main: acknowledge the sinks' DMA block interrupts and,
+   for an IRQ-driven owner (render set), render and pack the next block. */
+void audio_irq_service(void);
 /* Give it back (no-op unless p is the owner). The sink keeps running. */
 void audio_release(const audio_producer_t *p);
 bool audio_owner_is(const audio_producer_t *p);

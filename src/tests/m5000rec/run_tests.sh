@@ -17,8 +17,9 @@ trap 'rm -rf "$B"' EXIT
 mkdir -p "$B/rpi" "$B/BeebSCSI/fatfs"
 # storage=smb is not under test here: every fsr_* call is FatFs's own
 cp "$HERE"/../fsroute_passthrough.h "$B/fsroute.h"
-cp "$SRC"/M5000_emulator.c "$SRC"/M5000_emulator.h "$SRC"/config.h \
+cp "$SRC"/M5000_emulator.c "$SRC"/M5000_emulator.h "$SRC"/m5000_filter.h "$SRC"/config.h \
    "$SRC"/videoplayer.h "$SRC"/usb_storage.h "$B/"
+cp "$HERE"/stubs/rpi/asm-helpers.h "$B/rpi/"
 cp "$SRC"/rpi/audio.h "$SRC"/rpi/gpio.h "$SRC"/rpi/info.h "$SRC"/rpi/byteorder.h \
    "$SRC"/rpi/base.h "$SRC"/rpi/mailbox.h "$SRC"/rpi/rpi.h "$SRC"/rpi/systimer.h \
    "$SRC"/rpi/fileparser.h "$SRC"/rpi/lowmem.h "$B/rpi/"

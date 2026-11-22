@@ -508,6 +508,10 @@ static void Pi1MHzBus_read_Status(unsigned int gpio)
 void IRQHandler_main(void) {
    _data_memory_barrier();
 
+   /* First: an IRQ-driven synth renders its next block from here, and the
+      DMA is already playing the last one it had. */
+   audio_irq_service();
+
    /* nRST fell: hand the SCSI side back to BUS FREE now, not whenever the
       poll loop next comes round to noticing the reset. */
    if (RPI_GpioBase->GPEDS0 & NRST_MASK) {

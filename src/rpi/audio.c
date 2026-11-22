@@ -6,6 +6,8 @@
 #include "gpio.h"
 #include "../Pi1MHz.h"   // for AUDIO_PIN
 #include "../config.h"   // Audio_out
+#include "asm-helpers.h"
+#include "interrupts.h"
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -48,6 +50,11 @@ typedef struct {
    uint32_t    underruns;           /* the DMA replayed a buffer nobody refilled */
    uint32_t    frames;              /* frames per block in use */
 } dma_sink_t;
+
+/* CS for a running channel: go, mid priority, wait for outstanding writes.
+   Also the value an interrupt acknowledge writes (with INT): a write of 0
+   to ACTIVE would pause the channel. */
+#define DMA_CS_RUN (0x10880000u | BCM2708_DMA_ACTIVE)
 
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb pwm_cb[2];
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb hdmi_cb[2];
@@ -116,8 +123,11 @@ static void dma_samples_written(dma_sink_t *s, uint32_t frames)
 static void dma_init_buffer(dma_sink_t *s, size_t buf, uint32_t fill)
 {
    struct bcm2708_dma_cb *cb = &s->cb[buf];
+   /* INT_EN: every finished block raises the channel's interrupt, which
+      drives an IRQ-driven producer (audio_irq_service); the ARM IRQ line
+      is enabled only for the active sink (dma_irq_route). */
    cb->info = BCM2708_DMA_PER_MAP(s->permap) | BCM2708_DMA_S_WIDTH | BCM2708_DMA_S_INC |
-              BCM2708_DMA_D_DREQ | BCM2708_DMA_WAIT_RESP;
+              BCM2708_DMA_D_DREQ | BCM2708_DMA_WAIT_RESP | BCM2708_DMA_INT_EN;
    cb->src = ((uint32_t)&cb->buffer[0]) | GPU_BASE;
    cb->dst = s->dst_bus;
    cb->length = s->frames * 2u * sizeof(uint32_t);
@@ -150,12 +160,24 @@ static void dma_start(dma_sink_t *s, uint32_t rate, uint32_t fill, uint32_t fram
    s->chan->ADDR = (uint32_t)&s->cb[0].info | GPU_BASE;
    s->chan->Debug = 7;              // clear debug error flags
    usleep(10);
-   s->chan->CS = 0x10880000 | BCM2708_DMA_ACTIVE;  // go, mid priority, wait for outstanding writes
+   s->chan->CS = DMA_CS_RUN;
 }
 
 static void dma_stop(dma_sink_t *s)
 {
+   RPI_GetIrqController()->Disable_IRQs_1 = 1u << (16u + s->chan_no);
    s->chan->CS = BCM2708_DMA_RESET;
+}
+
+/* The ARM IRQ line of the active sink's DMA channel only: the PWM block
+   runs even when HDMI has the sound (see audio_claim), and its interrupts
+   would otherwise arrive for a sink nobody is filling. */
+static void dma_irq_route(const dma_sink_t *on)
+{
+   rpi_irq_controller_t *ic = RPI_GetIrqController();
+   ic->Disable_IRQs_1 = (1u << (16u + pwm_sink.chan_no)) | (1u << (16u + hdmi_sink.chan_no));
+   if (on)
+      ic->Enable_IRQs_1 = 1u << (16u + on->chan_no);
 }
 
 /* A kernel.now chain-boot copies the incoming image over this kernel's
@@ -305,7 +327,19 @@ void audio_flush(void)
    ring_rd = ring_wr;
 }
 
+static void claim(const audio_producer_t *p);
+
+/* Ownership and the sink are changed with IRQs masked (FIQ, the bus,
+   stays live): an IRQ-driven producer renders from the DMA interrupt and
+   must never see a half-switched owner, ring or sink. */
 void audio_claim(const audio_producer_t *p)
+{
+   unsigned int cpsr = _disable_irq_cspr();
+   claim(p);
+   _set_interrupts(cpsr);
+}
+
+static void claim(const audio_producer_t *p)
 {
    /* NOINIT ring: never let /audio.wav serve whatever was in RAM */
    static bool ring_zeroed;
@@ -346,6 +380,7 @@ void audio_claim(const audio_producer_t *p)
       pwm_start(p->rate, sink == SINK_PWM ? frames : AUDIO_DMA_FRAMES);
    if (sink == SINK_PWM)
       active = &pwm_sink;
+   dma_irq_route(active);
    /* The core drains the ring from the idle loop itself, whoever the
       producer is (registration is idempotent). */
    Pi1MHz_Register_Poll(audio_poll, "audio");
@@ -353,10 +388,12 @@ void audio_claim(const audio_producer_t *p)
 
 void audio_release(const audio_producer_t *p)
 {
+   unsigned int cpsr = _disable_irq_cspr();
    if (owner == p) {
       owner = NULL;
       audio_flush();
    }
+   _set_interrupts(cpsr);
 }
 
 
@@ -494,11 +531,36 @@ static inline uint32_t *pack_frame(const dma_sink_t *s, int32_t l, int32_t r, ui
    return dst;
 }
 
+static void pump(dma_sink_t *s, volatile const bool *abort);
+
 void audio_pump_until(volatile const bool *abort)
 {
-   dma_sink_t *s = active;
-   if (!s)
+   /* An IRQ-driven owner is pumped from its interrupt only: a main-loop
+      pump racing it could pack the same ring frames twice. */
+   const audio_producer_t *o = owner;
+   if (!active || (o && o->render))
       return;
+   pump(active, abort);
+}
+
+void audio_irq_service(void)
+{
+   /* Acknowledge both sinks (the PWM block runs under HDMI too); writing
+      DMA_CS_RUN with INT keeps the channel going. */
+   if (pwm_sink.chan->CS & BCM2708_DMA_INT)
+      pwm_sink.chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;
+   if (hdmi_sink.chan->CS & BCM2708_DMA_INT)
+      hdmi_sink.chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;
+
+   const audio_producer_t *o = owner;
+   if (active && o && o->render) {
+      o->render();
+      pump(active, NULL);
+   }
+}
+
+static void pump(dma_sink_t *s, volatile const bool *abort)
+{
 
    /* Only FULL blocks are committed: a stalled main loop then replays a
       full block (a stutter, as the old design), never a sub-millisecond

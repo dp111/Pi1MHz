@@ -82,6 +82,7 @@ Use https://wavedrom.com/editor.html
 #include <stdlib.h>
 #include "Pi1MHz.h"
 #include "rpi/audio.h"
+#include "rpi/asm-helpers.h"
 #include "rpi/gpio.h"
 #include "rpi/info.h"
 #include "config.h"
@@ -200,12 +201,22 @@ static int32_t M5000_s16_scale;
    so pitch is preserved by scaling every channel's phase increment by
    125/128 (m5000_freq_mul below); the error is under 1 LSB of the
    24-bit accumulator, well below a cent. */
+static void m5000_render(void);
+
+/* Frames per DMA block, and so the latency: the synth renders each block
+   from the sink's interrupt as the DMA starts on the other one, so a
+   register write reaches the output one to two blocks later
+   (64 frames: 1.4-2.7 ms at 46875 Hz). */
+#define M5000_BLOCK_FRAMES 64u
+
 static audio_producer_t m5000_producer = {
    .rate = M5000_SAMPLE_RATE,
    /* One DMA block of lead: enough that a block is always ready when the
       DMA frees one, no more - every extra frame here is delay between a
       register write and the speaker. */
-   .latency_frames = AUDIO_DMA_FRAMES,
+   .latency_frames = M5000_BLOCK_FRAMES,
+   .dma_frames = M5000_BLOCK_FRAMES,
+   .render = m5000_render,
    .name = "Music 5000",
 };
 
@@ -422,6 +433,8 @@ static inline int m5000_filter_run(int v, int32_t st[2][4])
    return m5000_biquad(&m5000_filter[1], st[1], v);
 }
 
+static volatile bool m5000_clipped;   /* autorange halved the gain (IRQ -> main loop) */
+
 static void music5000_store_sample(int sl, int sr, int16_t *out)
 {
    int clip = 0;
@@ -450,13 +463,16 @@ static void music5000_store_sample(int sl, int sr, int16_t *out)
       M5000_left_error = 0 ;
       M5000_right_error = 0 ;
       if (gain > 1) gain /= 2;
-      LOG_DEBUG("Music 5000 clipped, halving gain (multiplier now %i)\n", gain);
+      m5000_clipped = true;         /* reported from the main loop: this runs in IRQ */
    }
 }
 
-static bool record = false;
+/* The render runs in IRQ context and appends to the capture through
+   these; the main loop starts and stops it (IRQs masked) and flushes. */
+static volatile bool record = false;
 static bool rec_started;
-static uint32_t Audio_Index;
+static volatile uint32_t Audio_Index;
+static volatile bool rec_full;        /* the IRQ ran out of JIM RAM: main loop stops */
 
 static void music5000_rec_start(void)
 {
@@ -465,7 +481,8 @@ static void music5000_rec_start(void)
     if (Pi1MHz->JIM_ram_size <= ( M5000_REC_END/(JIM_RAM_STEP)))
       return;
     ram_max = (size_t)Pi1MHz->JIM_ram_size * JIM_RAM_STEP - M5000_REC_END ;
-    record = true;
+    rec_full = false;
+    record = true;                 /* last: the IRQ render starts appending */
 }
 
 /* Stopping a recording flushes the JIM capture to a WAV on the card.  That
@@ -492,8 +509,12 @@ static uint32_t rec_flush_inits;    /* Pi1MHz_break.inits when this emulator las
 
 static void music5000_rec_stop(void)
 {
+   /* The render appends in IRQ context: stop it first, then the size */
+   unsigned int cpsr = _disable_irq_cspr();
+   record = false;
+   _set_interrupts(cpsr);
+
    if (config_beeb_write_protected()) {     // write-protect: don't record to the SD card
-      record = false;
       fx_register[fx_pointer] = 0;
       return;
    }
@@ -658,8 +679,8 @@ static void store_samples(int sl, int sr)
       sr = (vr > 32767) ? 32767 : (vr < -32768) ? -32768 : vr;
       if ((Audio_Index+4) >= ram_max)
       {
-         LOG_INFO("Music 5000 recording stopped as we have run out of JIM RAM\n");
-         music5000_rec_stop();
+         record = false;              /* IRQ context: the main loop finishes the stop */
+         rec_full = true;
          return;
       }
       put_le16(&Pi1MHz->JIM_ram[Audio_Index], (uint16_t)sl);
@@ -684,8 +705,29 @@ static void music5000_emulate(void)
       music5000_rec_stop();
    }
 
-   /* Not the audio owner (the video player has the output): synthesise
-      nothing - this loop is where the Music 5000's CPU time goes. */
+   if (rec_full) {
+      rec_full = false;
+      LOG_INFO("Music 5000 recording stopped as we have run out of JIM RAM\n");
+      music5000_rec_stop();
+   }
+   if (m5000_clipped) {
+      m5000_clipped = false;
+      LOG_DEBUG("Music 5000 clipped, halving gain (multiplier now %i)\n", gain);
+   }
+
+   /* The synth itself runs from the audio interrupt (m5000_render).  Here
+      only take the output back when nobody has it (the video player let
+      it go): audio_write_ptr claims an ownerless core. */
+   if (!audio_owner_is(&m5000_producer)) {
+      uint32_t space;
+      (void)audio_write_ptr(&m5000_producer, &space);
+   }
+}
+
+/* IRQ context (audio_irq_service): render one block into the ring.  Not
+   the audio owner (the video player has the output): nothing. */
+static void m5000_render(void)
+{
    uint32_t space;
    int16_t *bufptr = audio_write_ptr(&m5000_producer, &space);
    if (bufptr && space)
