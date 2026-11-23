@@ -13,7 +13,7 @@ It is enabled by default - just run your Music 5000 software.
 
 - By default the sound is played through the **BBC's own internal
   speaker** (the audio is fed back over the interface board).
-- On a **Pi 3B+** you can instead use the Pi's headphone jack for far
+- On a **Pi 3B, 3B+ or 3A+** you can instead use the Pi's headphone jack for far
   better quality. Setting `BeebAudio_Off=1` in `/Pi1MHz/Pi1MHz.cfg`
   mutes the feed to the Beeb speaker and switches the headphone jack to
   proper stereo.

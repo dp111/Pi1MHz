@@ -86,14 +86,17 @@ bool board_usb_behind_hub(void) {
    }
 }
 
-/* The Pi 3 Model B and B+ (new-style types 0x08, 0x0D): the 3.5 mm jack's
-   PWM is on GPIO 40/41.  Unknown revision = no: the pins are left alone. */
+/* The Pi 3 Model B, B+ and A+ (new-style types 0x08, 0x0D, 0x0E): the
+   3.5 mm jack's PWM0/PWM1 are on GPIO 40/41, ALT0 (their device trees: 3B
+   and 3B+ audio_pins <40 41> function 4, 3A+ pwm0_gpio40/pwm1_gpio41; the
+   3A+ is untested on hardware).  Unknown revision = no: the pins are left
+   alone. */
 bool board_jack_on_gpio40_41(void) {
    uint32_t rev = get_revision() & 0xFFFFFFu;
    if (!(rev & (1u << 23)))
       return false;
    switch ((rev >> 4) & 0xFFu) {
-   case 0x08u: case 0x0Du:            /* 3B, 3B+ */
+   case 0x08u: case 0x0Du: case 0x0Eu:   /* 3B, 3B+, 3A+ */
       return true;
    default:
       return false;

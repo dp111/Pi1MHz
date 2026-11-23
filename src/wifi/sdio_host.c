@@ -175,7 +175,7 @@ static void sdio_host_set_wl_reg_on(bool asserted)
 {
 #if (__ARM_ARCH >= 7)
    /* Pi 3 family: WL_REG_ON is on the firmware's GPIO expander.  Pi Zero 2 W:
-      it is GPIO 41, as on the Zero W.  Drive both - except on a 3B/3B+,
+      it is GPIO 41, as on the Zero W.  Drive both - except on a 3B/3B+/3A+,
       where GPIO 41 is the jack's right channel (PWM1). */
    RPI_PropertySetWord(TAG_SET_GPIO_STATE, PI3_WIFI_POWER_EXP_GPIO, asserted ? 1u : 0u);
    if (board_jack_on_gpio40_41())
