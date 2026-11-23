@@ -1672,8 +1672,9 @@ ORG &FD00
 }
 
 ; Page 27 (not a helper: run by itself it returns)
-; helper 2's messages, for page 2; and its way back in when the hooks are in
-; already
+; what of helper 2 does not fit in page 2: taking back the hooks' page after
+; a soft BREAK (sh27_below), the way back in when the hooks are in already
+; (sh27_again), and its messages (sh27_say)
 {
 ORG &FD00
     PAGERTS
@@ -1719,6 +1720,7 @@ ORG &FD00
 .*sh27_msgs
 .*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
 .*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0
+    PRINT "page 27 (helper 2) spare bytes:", &FDF7-P%
     PAGESWITCHORG
     PAGESWITCH
     ENDBLOCK &1B00
