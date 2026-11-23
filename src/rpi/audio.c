@@ -540,6 +540,32 @@ void audio_release(const audio_producer_t *p)
 }
 
 
+static void dma_fill_flat(dma_sink_t *s, uint32_t *dst, uint32_t frames);
+
+void audio_bbc_reset(void)
+{
+   /* An IRQ-driven producer (the Music 5000) renders from the DMA
+      interrupt and its recording appends to JIM RAM, whose pointer the
+      reset is about to clear, and its init then rewrites the state the
+      render reads.  So it stops here; its init claims the output again.
+      Both buffers are flattened, or the DMA would loop the last block
+      through the reset.  Other producers are pumped from the main loop,
+      which a reset does not interrupt. */
+   unsigned int cpsr = _disable_irq_cspr();
+   const audio_producer_t *o = owner;
+   if (o && o->render) {
+      owner = NULL;
+      audio_flush();
+      if (active)
+         for (uint32_t b = 0; b < 2u; b++) {
+            uint32_t *buf = &active->buf[b * active->buf_words];
+            dma_fill_flat(active, buf, active->frames);
+            _clean_cache_area(buf, active->frames * active->osr * 2u * sizeof(uint32_t));
+         }
+   }
+   _set_interrupts(cpsr);
+}
+
 bool audio_owner_is(const audio_producer_t *p)
 {
    return owner == p;
@@ -672,6 +698,33 @@ static inline uint32_t *pack_frame(const dma_sink_t *s, int32_t l, int32_t r, ui
 
 static void pump(dma_sink_t *s, volatile const bool *abort);
 
+/* Silence the DMA may loop by itself: every word exact mid-rail (PWM) or
+   zero (HDMI), and the PWM shaper and interpolator cleared to match - the
+   shaped silence pack_frame() makes is not constant (its error feedback
+   dithers), and a block holding the end of a note or the ramp down from it
+   would replay as a buzz at the block rate. */
+static void dma_fill_flat(dma_sink_t *s, uint32_t *dst, uint32_t frames)
+{
+   const uint32_t fill = (s == &hdmi_sink) ? 0u : audio_range >> 1;
+   for (uint32_t i = 0, n = frames * s->osr * 2u; i < n; i++)
+      dst[i] = fill;
+   if (s == &pwm_sink)
+      err_l = err_r = (pwm_shaper_t){ 0 };
+}
+
+/* One block of flat silence into the free buffer, consuming the (silent)
+   frames the producer has just rendered. */
+static void pump_flat(dma_sink_t *s)
+{
+   if (!dma_free_space(s))
+      return;
+   uint32_t avail = ring_wr - ring_rd;
+   ring_rd += avail < s->frames ? avail : s->frames;
+   dma_fill_flat(s, s->next_buffer, s->frames);
+   dma_samples_written(s, s->frames);
+}
+
+
 void audio_pump_until(volatile const bool *abort)
 {
    /* An IRQ-driven owner is pumped from its interrupt only: a main-loop
@@ -697,12 +750,18 @@ void audio_irq_service(uint32_t irq_pending_1)
    const audio_producer_t *o = owner;
    if (o && o->render) {
       bool sounding = o->render();
-      pump(s, NULL);
-      /* Two silent blocks fill both DMA buffers with silence, which the
-         DMA then replays by itself: the interrupt can stop until the
-         producer wakes it (an idle synth then costs no IRQs at all). */
+      /* Silence parks the interrupt until the producer wakes it (an idle
+         synth then costs no IRQs at all), and the DMA replays its two
+         buffers meanwhile - so both must hold flat silence first.  The
+         first silent block is packed as usual: it carries the
+         interpolation down from the note's last sample.  The next two are
+         flat, and the interrupt parks with both buffers holding them. */
       quiet_blocks = sounding ? 0u : quiet_blocks + 1u;
-      if (quiet_blocks >= 2u) {
+      if (quiet_blocks < 2u)
+         pump(s, NULL);
+      else
+         pump_flat(s);
+      if (quiet_blocks >= 3u) {
          irq_parked = true;
          dma_irq_route(NULL);
       }

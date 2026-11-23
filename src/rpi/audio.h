@@ -203,6 +203,10 @@ void audio_irq_wake(void);
 bool audio_irq_parked(void);
 /* Give it back (no-op unless p is the owner). The sink keeps running. */
 void audio_release(const audio_producer_t *p);
+/* A BBC reset, before the emulators re-initialise: an IRQ-driven owner
+   stops rendering (it claims again from its init) and the sink plays
+   silence meanwhile. */
+void audio_bbc_reset(void);
 bool audio_owner_is(const audio_producer_t *p);
 
 /* Frames the owner may write now - ring space capped by latency_frames. */

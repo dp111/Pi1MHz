@@ -35,17 +35,16 @@ if the output clips; to fix the gain and switch auto-scaling off, add
 auto-scaling disabled.
 
 A real Music 5000 filters its output, which takes the edge off the high
-notes. To sound like one, add:
+notes, and Pi1MHz does the same by default. It matches the real unit's
+filter to within a fraction of a decibel across the audible range at the
+Pi's own outputs (a Pi 3's headphone jack, HDMI).  Through the Beeb's
+audio, the Beeb's own circuit adds its colouring on top, as it does to
+everything.  Recordings (below) are filtered too.  For the brighter,
+unfiltered sound, add:
 
 ```
-M5000_Filter=hardware
+M5000_Filter=off
 ```
-
-It matches the real unit's filter to within a fraction of a decibel
-across the audible range at the Pi's own outputs (a Pi 3's headphone jack,
-HDMI).  Through the Beeb's audio, the Beeb's own circuit adds its colouring
-on top, as it does to everything.  The default, `off`, plays the
-unfiltered sound as before.
 
 ### Recording to a WAV file
 

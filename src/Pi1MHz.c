@@ -661,6 +661,9 @@ static void init_emulator(void) {
       the previous kernel or the boot left there, and the "no JIM RAM" tests
       in the helpers, rambyte and M5000 inits would pass on a stale pointer.
       rampage_emulator_init republishes them when it runs. */
+   /* First: the Music 5000 renders from the audio DMA interrupt, and its
+      recording appends through JIM_ram. */
+   audio_bbc_reset();
    Pi1MHz->JIM_ram = NULL;
    Pi1MHz->JIM_ram_size = 0;
 

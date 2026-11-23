@@ -443,7 +443,7 @@ static inline int16_t music5000_to_s16(int v, int32_t *err, int *clip)
    return (int16_t)out;
 }
 
-/* M5000_Filter=hardware: the real unit's analogue output stage, as two
+/* M5000_Filter (on unless =off): the real unit's analogue output stage, as two
    biquads per channel (m5000_filter.h, generated from its schematic by
    tools/make_m5000_filter.py), on the mix before the gain.  NULL = off. */
 static const m5000_biquad_t *m5000_filter;
@@ -469,14 +469,10 @@ static inline int m5000_filter_run(int v, int32_t st[2][4])
 
 static volatile bool m5000_clipped;   /* autorange halved the gain (IRQ -> main loop) */
 
+/* sl/sr: the mix, after the output filter when there is one */
 static void music5000_store_sample(int sl, int sr, int16_t *out)
 {
    int clip = 0;
-
-   if (m5000_filter) {
-      sl = m5000_filter_run(sl, m5000_filter_state[0]);
-      sr = m5000_filter_run(sr, m5000_filter_state[1]);
-   }
 
    out[0] = music5000_to_s16(sl, &M5000_left_error,  &clip);
    out[1] = music5000_to_s16(sr, &M5000_right_error, &clip);
@@ -770,6 +766,7 @@ static bool m5000_render(void)
    uint32_t space;
    int16_t *bufptr = audio_write_ptr(&m5000_producer, &space);
    int16_t any = 0;
+   bool loud = false;   /* a sample outside -1..1 */
    if (bufptr && space)
    {
       for (uint32_t left = space; left != 0; ) {
@@ -798,17 +795,37 @@ static bool m5000_render(void)
                update_channels(&m3000);
             int sl = m5000.sleft  + m3000.sleft;
             int sr = m5000.sright + m3000.sright;
+            /* the filter before the recording too: it is the sound the
+               real unit makes, and a capture should be what was heard */
+            if (m5000_filter) {
+               sl = m5000_filter_run(sl, m5000_filter_state[0]);
+               sr = m5000_filter_run(sr, m5000_filter_state[1]);
+            }
 
             music5000_store_sample(sl, sr, bufptr);
             if (record)
                store_samples(sl, sr);
             any |= (int16_t)(bufptr[0] | bufptr[1]);
+            loud |= ((uint32_t)(bufptr[0] + 1) > 2u) | ((uint32_t)(bufptr[1] + 1) > 2u);
             bufptr += 2;
          }
       }
       audio_commit(space);
    }
-   return any != 0 || record || !synth_silent(&m5000) || !synth_silent(&m3000);
+   if (record)
+      return true;
+   if (!synth_silent(&m5000) || !synth_silent(&m3000))
+      return true;
+   /* The synths are silent, but the filter's tail can settle on a small
+      DC offset that the int16 dither then turns into 0s and 1s for ever
+      (MEASURED: 737-982 of the last 4096 frames, never parking).  Once a
+      block is within +-1 the tail is spent: clear the filter and the
+      dither, so the next block is exact zeros and the core can park. */
+   if (any != 0 && !loud) {
+      memset(m5000_filter_state, 0, sizeof m5000_filter_state);
+      M5000_left_error = M5000_right_error = 0;
+   }
+   return any != 0;
 }
 
 /* SD card eject (filesystemEject): a recording in progress is stopped, and
@@ -884,10 +901,11 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
    }
    m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
    {
+      /* On unless M5000_Filter=off: the real unit's sound */
       const char *f = config_get("M5000_Filter");
-      m5000_filter = (f && strcasecmp(f, "hardware") == 0)
-                   ? (m5000_producer.rate == 48000 ? m5000_filter_48000 : m5000_filter_46875)
-                   : NULL;
+      m5000_filter = (f && strcasecmp(f, "off") == 0)
+                   ? NULL
+                   : (m5000_producer.rate == 48000 ? m5000_filter_48000 : m5000_filter_46875);
       memset(m5000_filter_state, 0, sizeof m5000_filter_state);
    }
    audio_claim(&m5000_producer);
