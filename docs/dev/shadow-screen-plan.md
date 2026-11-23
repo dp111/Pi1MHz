@@ -1,0 +1,341 @@
+STATUS (2026-11-23): Pi side IN PROGRESS on branch shadow-screens (worktree
+../Pi1MHz-shadow).  S1, S2 and S4 are answered on emulators - see "Emulator
+results" below, which supersede the INFERRED claims they cover.  S5 needs the
+Pi's FRED registers (hardware, or a Beebium extension).  Owner decisions:
+raise PAGE (2026-11-22); the new shadow-aware redirector becomes helper 2 and
+today's redirector moves to a higher helper number for anyone who does not
+want PAGE raised (2026-11-23).  Earlier status (2026-11-22): PLAN ONLY.
+Every claim about the Master's MOS below is INFERRED unless marked MEASURED.
+Trigger: the Domesday session's trace,
+`/mnt/e/domsday_scratch/natfiles/pi1mhz_screen_copy_note.md` (from disassembly,
+not hardware).
+
+## Emulator results (2026-11-23)
+
+Scripts in the session scratchpad (`shadow/s1_beebjit.py`, `bmrun.py`,
+`s2m.bas`, `s4.py`).  MEASURED on the emulators named; the real Master is
+still to confirm them.
+
+**S1 - the selection rule** (beebjit -master, MOS 3.20; ACCCON &FE34 read
+from BASIC after each step: D bit 0 = CRTC shows shadow, E bit 1 = VDU draws
+shadow):
+
+| step | result |
+|---|---|
+| MODE 0..7 | D=0 E=0 (with OSBYTE 114 at its default 1) |
+| MODE 128..135 | D=1 E=1 |
+| OSBYTE 114,0 | no change now; the next MODE 0..7 is shadow (D=1 E=1) and stays so until 114,1 |
+| OSBYTE 112,1 / 2 / 0 | E = main / shadow / the mode's default; D unchanged |
+| OSBYTE 113,1 / 2 / 0 | D = main / shadow / the mode's default; E unchanged |
+| any MODE | resets 112 and 113 to 0 (both directions checked) |
+
+So: `mode_shadow = (n >= 128) || (osbyte114 == 0)` latched at each MODE n,
+`v112 = v113 = 0` at each MODE, `draw = v112 ? v112 == 2 : mode_shadow`,
+`display = v113 ? v113 == 2 : mode_shadow`.
+
+**S2 - *SRREAD does not use WORDV** (Beebium master-128): a WORDV hook
+counting all calls and &42 calls saw 0 and 0 through *SRWRITE 3000 +100 8000 4,
+*SRREAD 3000 +100 8000 4 and *SRREAD FFFE3000 +100 8000 4, and 1 call for
+BASIC's TIME (OSWORD 1, the positive control).  The redirector needs a CLIV
+hook for *SRREAD; the WORDV hook stays for programs that call OSWORD &42.
+(beebjit hangs in *SRWRITE: "unimplemented write of TUBE region" - an
+emulator gap, not a MOS behaviour.)
+
+**S4 - OSHWM is writable** (Beebium master-128): OSBYTE 180 with X=&0F,
+Y=0 moved OSHWM from &0E to &0F, and *BASIC then came up with PAGE=&F00.
+That BREAK resets it was not read back (Beebium's screen read came back
+empty after BREAK).
+
+# Master shadow screens on the HDMI overlay
+
+## The problem
+
+The overlay is rebuilt only from the VDU stream (helper 2 points WRCHV at the
+`&FCA0` stub; `vdu_fiq_put` queues the bytes; `fb_process_vdu_queue` draws).
+The Master has two screens, main and shadow, and three independent selections:
+
+| Selection | Set by | Hardware (ACCCON &FE34) |
+|---|---|---|
+| screen the VDU drivers draw into | OSBYTE 112; MODE 128-135; OSBYTE 114 / `*SHADOW` at the next MODE | E |
+| screen the CRTC displays | OSBYTE 113; same mode rules | D |
+| what the CPU sees at &3000-&7FFF | OSBYTE 108 | X |
+
+The overlay has one screen and sees none of these, nor any write to screen
+memory that bypasses VDU (OSWORD &42 / `*SRREAD`, direct pokes).  Domesday hits
+both: the message box restore (`*SRREAD FFFF3000 +500`) and the map's
+main/shadow copy plus OSBYTE 113 swap.
+
+## Design
+
+### 1. Two pixel buffers on the Pi, one mode
+
+Both screens share one CRTC, so they share a mode, palette, flash state and
+VDU state (cursor, windows, colours).  Only the pixels differ.
+
+- `default_init_screen` allocates two buffers of `pitch*height` (MODE 0/1/2 at
+  8 bpp: 160 KB each) instead of one, both cleared.
+- `fb` (the global every `set_pixel`/`fill_hline`/scroll uses) becomes the
+  **draw** buffer.  Switching what VDU draws into is one pointer store - no
+  drawing code changes.
+- The HVS plane is built on the **display** buffer.  Switching display
+  re-creates the plane on the other buffer in blanking
+  (`screen_wait_blanking` + `screen_create_RGB_plane`, as the mode change does
+  now): no copy.
+- Things that belong to the CRTC go to the display buffer, not `fb`: the
+  cursor, the copy cursor, the mouse pointer sprite.  `framebuffer_export`
+  (telnetd/VNC-style readers) exports the display buffer.
+- Hardware scroll: on the Beeb a full-screen scroll moves the single CRTC start
+  address, so the hidden screen's picture rotates by one character row too
+  (with wrap; nothing clears it).  When the overlay scrolls the draw buffer for
+  a full-screen (hardware) scroll it rotates the other buffer by the same
+  rows.  Text-window (software) scrolls touch the draw buffer only.
+- Before the hooks below have spoken, draw = display = main: today's
+  behaviour exactly, and Model B / B+ never leave it.
+
+Why pixels and not a BBC-layout byte model: the overlay already works at the
+Beeb's own resolution (MODE 0 is 640x256, MODE 2 160x256) in logical colours
+(8 bpp index, palette separate), so screen bytes and buffer pixels map one to
+one in every graphics mode.  A byte model would mean re-rendering every VDU
+operation through BBC memory layout - a rewrite of the overlay for no gain.
+Only the push in 3 needs the byte->pixel decode, and that is one small
+function per pixel depth.
+
+### 2. State hooks: OSBYTE 112, 113, 114
+
+A BYTEV hook (installed by helper 2 with the WRCHV one; saves and chains
+whatever BYTEV holds) passes every call to the MOS first, then, for
+A = 112, 113 or 114, sends the request to the Pi in the VDU queue as a private
+command - the same channel and idiom the copy cursor already uses
+(`VDU 23,0,reg,...` with a 6845 register number no real program writes).
+Being in the VDU queue it stays in order with the drawing around it.
+
+The Pi resolves the selections itself, from the MOS rule (to be MEASURED,
+test S1):
+
+```
+mode_shadow = (MODE >= 128) || shadow_next     (shadow_next from OSBYTE 114)
+draw        = v112 == 0 ? mode_shadow : v112 == 2
+display     = v113 == 0 ? mode_shadow : v113 == 2
+```
+
+and the VDU 22 already in the stream supplies the MODE (today the overlay
+masks it to 0-7; keep bit 7).  Whether a MODE resets 112/113 to 0 is one of
+the things S1 settles.
+
+OSBYTE 108 needs no hook: the push in 3 reads ACCCON's X bit itself at the
+moment it reads the memory.
+
+### 3. Direct writes to screen memory: push the bytes, don't model SWR
+
+After any call that may have written screen memory behind VDU's back, the
+hook reads the bytes that changed **from the Beeb's own RAM** and sends them
+to the Pi, which decodes them into the buffer for the screen they came from.
+
+- WORDV hook, OSWORD &42, SWR -> host direction, host address in
+  &3000-&7FFF (FFFFxxxx): chain first, then push [addr, addr+len) clipped to
+  the screen, screen = ACCCON X (the CPU view the copy itself used).
+- `*SRREAD`: if the Master's MOS routes it through WORDV &42 (test S2) the
+  WORDV hook covers it; if not, a CLIV hook that recognises `SRREAD` and
+  pushes after the MOS returns.
+- The push carries the screen start (VDU variables &350/&351) and screen base
+  (&34E), so an address maps to the right buffer position under hardware
+  scroll.
+
+Why push and not mirror the SWR bounce on the Pi: the Pi never sees SWR, so a
+mirror is a guess that goes stale the moment anything else writes that SWR
+(Domesday reuses pseudo-address 0 for every message).  The push sends the
+truth after the fact.  Cost (INFERRED, ~15 cycles a byte at 2 MHz with the
+1 MHz write): &500 bytes ~10 ms, a full 20 KB screen ~150 ms - against the
+OSWORD &42 copy it follows, which is itself slower.
+
+Transport: a FRED data port (one byte per write) into a Pi-side screen-data
+ring; the command in the VDU queue says "apply N bytes from the ring to screen
+S at address A, start T".  Data goes first, command last, so when the main
+loop reaches the command the bytes are already there.  Before a push the hook
+reads the ring's free space from the port and waits for room with a bounded
+wait (a dead Pi must never hang the Beeb); if it times out it sends a "lost"
+command and the Pi marks that screen for a full resync.
+
+Mode 7: the same push, decoded as characters into the teletext model at
+&7C00 (main or shadow) instead of pixels.
+
+Which screen: the MOS's I/O address convention also names it in the
+address (INFERRED: &FFFExxxx = shadow, &FFFFxxxx = whatever X selects).  The
+hook takes the screen from the address when it is &FFFE, from ACCCON X when it
+is &FFFF.
+
+Survey of all 11 disc images (Domesday session, static analysis): no disc
+touches the 1 MHz bus, SHEILA, OSWORD 6, vectors or ROM select; the only
+host-loaded file is FONT2 (&FFFF2800, below the screen).  So on the discs
+themselves the shadow cases are the message box, the map swap and the City
+discs' OSBYTE 112,2 (D1, D2, D4).
+
+Other direct paths, from the Domesday session's VFS.rom disassembly (not
+checked on hardware):
+
+- **VFS data transfers.**  VFS.rom's OSWORD &62/&63 path sets or clears X in
+  &FE34 itself (TSB/TRB &806A/&806F) for &FFFExxxx transfer addresses, so a
+  disc read can land straight in either screen.  The WORDV hook also takes
+  &62 (and ADFS's &72) whose address is in the screen, and pushes afterwards.
+  No Domesday code has been found doing it; the hook costs nothing until
+  something does.
+- **The BBC's own mouse pointer.**  VFS plots its pointer straight into
+  screen RAM (with X set when E is), and also reports the position on &FCAF
+  for the Pi's pointer.  A push read back while it is plotted would freeze a
+  second pointer into the HDMI picture.  The Pi masks it: when decoding a
+  push it leaves alone the pixels under the BBC pointer's rectangle (position
+  from &FCAF, size from the VFS pointer shape).  Reading back with the
+  pointer erased would need calling into VFS, which the hook must not do.
+
+### 4. Start-up and resync
+
+Helper 2's start-up copy today walks the text cells with OSBYTE 135, so it
+loses graphics and copies whichever screen VDU draws into.  Replace it with:
+send MODE and the 112/113/114 state, then push the whole draw screen and, if
+display differs, the display screen too (20 KB each, ~150 ms each), then the
+palette (OSWORD 11 per logical colour -> VDU 19).  The same routine is a
+resync entry (a helper number) for programs that poke screen memory directly,
+which no hook can see.
+
+### 5. Where the 6502 code lives
+
+**Chosen direction (dp111 2026-11-22): raise PAGE.**  Helper 2 claims one
+page of I/O memory at OSHWM, puts the hooks there and raises OSHWM by &100
+(OSBYTE 180, INFERRED to be writable on the Master - test S4).  The hooks
+then run from RAM at 2 MHz, need no FRED space and no JIM page switching,
+and the BYTEV fall-through costs a few cycles.  Costs and limits:
+
+- 256 bytes less for a language in the I/O processor.  With the Tube (the
+  Domesday case) BASIC and BCPL run in the second processor, so nothing they
+  see changes.
+- The claim only reaches a language that starts after it: install before
+  loading a program (BASIC copies OSHWM into PAGE on entry).  Without the
+  Tube, if BASIC's PAGE (&18) is already at the old OSHWM and a program is
+  there, helper 2 refuses rather than write over it.
+- BREAK resets OSHWM and the vectors; the redirector already ends at BREAK.
+- Domesday's I/O RAM use (Domesday session, static analysis of the discs
+  and VFS 2.00): HELP reads OSHWM (OSBYTE 180) and uses **all** I/O RAM from
+  OSHWM to &3000 as its buffer (the user's MARK lives there), computed once
+  and cached until the overlay reloads.  FONT2 is *RUN once at &2800 at
+  INIT; VFS keeps its workspace in HAZEL and page 9.  So the claim is safe
+  only if OSHWM is raised **before HELP first runs**; installing the hooks
+  later would put them inside HELP's buffer.  The helper must therefore
+  install at BREAK time, never mid-session.
+- That is how it starts already (MEASURED in the binary, not on hardware):
+  `firmware/Pi1MHz/VFS.rom` at &9333 does `LDA &FC88 : CMP #&8E : BNE ... :
+  LDA #2 : STA &FC88 : JSR &FD03` - VFS itself runs helper 2's quiet entry
+  when the Pi1MHz is present.  Which service call that runs in, and whether
+  an OSHWM write made there survives into the language, is test S5.
+
+The text below was the alternative (FRED filters + JIM bodies), kept for
+reference.
+
+FRED is nearly full (ASSERTs at &FC88, &FCA0, &FCB7 in `6502code.asm`).  The
+filters must be in FRED (BYTEV/WORDV run on every call): a few bytes each that
+fall straight through unless A is 112-114 (BYTEV) or &42 (WORDV).  The bodies
+(state send, push loop) run from a JIM page, entered the way the RAM probe's
+hooks enter theirs (save &FCFF, select page, JSR, restore).  Code fetched from
+the 1 MHz bus is slow, so the fall-through path is kept to a compare and a
+jump; OSBYTE is called often (INKEY, keyboard).  Exact byte budget: first
+implementation step.
+
+Tube: all of this runs in the I/O processor, where BYTEV/WORDV/CLIV are
+called for the second processor's calls too.
+
+## Minimal build
+
+What D1, D2 and D4 need, and nothing else:
+
+1. Pi: two buffers (`fb` = draw, plane = display), the private state command
+   (112/113/114 + MODE bit 7), and the push decode for the 20 KB modes
+   (MODE 0/1/2, 8 bpp).
+2. Beeb, one page at OSHWM: BYTEV filter for 112-114 -> state command;
+   WORDV filter for &42 SWR->host into &3000-&7FFF -> push.  The push uses
+   one FRED data address (to be found in &FCA0-&FCAF) and the existing VDU
+   port for its header.
+3. Helper 2 installs the page with the WRCHV hook; on a Model B / B+ it
+   installs neither.
+
+Left for later, each with its test: scroll rotate of the hidden buffer (G3),
+cursor/pointer on the display buffer, VFS pointer masking (D3), start-up byte
+copy and resync (G4), MODE 7 (G5), OSWORD &62/&72 into the screen, CLIV if
+`*SRREAD` bypasses WORDV (S2).
+
+## Order of work
+
+1. Hardware tests S1-S3 below, on the Master, before any code.
+2. Pi side: two buffers, draw/display pointers, scroll rotate, cursor and
+   pointer onto display, the private state command.  Host-testable with a
+   VDU byte script.
+3. 6502: BYTEV filter + state send.  Proves the OSBYTE 113 flip on HDMI.
+4. Push: data port + ring + WORDV &42 (+ CLIV if S2 says so).
+5. Start-up copy and resync on the push.
+6. Domesday tests D1, D2.
+
+## Hardware tests
+
+Settle the MOS first (Master, BASIC, Tube on; read ACCCON with
+`A%=150:X%=&34:PRINT ~(USR&FFF4 AND &FF0000)DIV&10000`):
+
+- **S1 - selection rules.**  ACCCON D/E/X after each of: MODE 0, MODE 128,
+  `*SHADOW` then MODE 0, `*FX112,2`, `*FX113,2`, `*FX108,1`, then MODE 0 again
+  (do 112/113 survive a MODE?).  E may be set only while the VDU drivers run;
+  if it always reads 0, take the rule from the Reference Manual and check it by
+  drawing into one screen and flipping 113.
+- **S2 - does `*SRREAD` go through WORDV?**  Point WORDV at a counter stub,
+  run `*SRREAD`/`*SRWRITE`, read the counter.
+- **S3 - push timing.**  Time a 20 KB push loop from RAM against the
+  estimate above.
+- **S4 - OSHWM claim.**  OSBYTE 180 read, write +&100, read back; then
+  `*BASIC` (no Tube) shows PAGE raised; with the Tube, I/O OSHWM raised and
+  the second processor's PAGE unchanged.
+- **S5 - claim from VFS's start-up.**  With the claim in helper 2's &FD03
+  entry, BREAK into Domesday: I/O OSHWM read after boot is the raised value,
+  the hook page is intact after HELP (set a MARK, read the page), and
+  HELP's MARK still works.
+
+Domesday (from the Domesday session's note; expected failures today):
+
+- **D1 - message box clears.**  National A: submit an empty National Find
+  ("Query is blank"), or a blocked move in a walk.  The BBC's screen restores
+  after ~3 s; HDMI must restore too (today: the box never clears).  Also
+  measure &350/&351 during the box: the save is &3000 +&500 but the box is at
+  the bottom, so the screen may be hardware-scrolled.  Domesday's own code
+  never reads &350/&351 or writes the 6845 (disassembly), so any scroll is
+  the MOS's; if the start is &3000 the save simply does not cover the box,
+  and HDMI must then match the BBC's leftover, not a clean screen.
+- **D4 - City disc hand-off with VDU left in shadow.**  Financial 2 side 1:
+  the menu into Bulls and Bears (`!BB`) and FINSTAT (`!FT`).  The kernel's
+  G400 sends OSBYTE 112,2 before `*EXEC`, then the co-pro BASIC programs set
+  MODE 1/4/5 themselves (disassembly; untested whether a MODE puts VDU back
+  on main - S1 answers that).  HDMI must show what the BBC shows throughout,
+  including on the way back through `*RUN !BOOT`.  They also use PLOT 85,
+  GCOL 3, VDU 19/23/24/28/29, VDU 23,0 cursor-off and OSWORD 10 - the overlay
+  already handles these, but this is their first test.
+- **D3 - pointer during a restore.**  D1 with the VFS pointer on screen over
+  the top two rows: no frozen pointer on HDMI afterwards.
+- **D2 - map comes back.**  National A or Community: open a map, follow a
+  link to a dataset or photo, come back.  HDMI must show the map again
+  (today: the linked item's graphics stay).
+
+General shadow (no Domesday):
+
+- **G1** - MODE 128, draw, `*FX113,1` / `*FX113,2`: HDMI flips with the BBC.
+- **G2** - `*FX112,2` draw into shadow while main is shown: HDMI unchanged
+  until `*FX113,2`.
+- **G3** - hardware scroll with shadow hidden, then flip: hidden picture
+  rotated as on the BBC.
+- **G4** - start the redirector over an existing MODE 1 graphics screen in
+  shadow: HDMI shows the graphics, not only the text.
+- **G5** - MODE 135 (shadow teletext): G1 and G4 in MODE 7.
+- **G6** - Model B and B+: nothing changes (hooks do nothing, one buffer path).
+
+## Not covered
+
+- Programs writing screen memory directly (games, `?&3000=`): only the
+  resync entry helps.
+- B+ and Model B shadow boards (Aries, Watford): different hardware; the
+  hooks stay off there.
+- Anything writing ACCCON directly instead of through the OSBYTEs, except
+  the VFS paths above (which save and restore it around their own access,
+  so the selections the Pi tracks are unchanged afterwards).
