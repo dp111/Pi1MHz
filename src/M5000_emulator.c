@@ -444,8 +444,9 @@ static inline int16_t music5000_to_s16(int v, int32_t *err, int *clip)
 }
 
 /* M5000_Filter (on unless =off): the real unit's analogue output stage, as two
-   biquads per channel (m5000_filter.h, generated from its schematic by
-   tools/make_m5000_filter.py), on the mix before the gain.  NULL = off. */
+   biquads per channel (m5000_filter.h, generated from its schematic and the
+   measured output paths by tools/make_m5000_filter.py), on the mix before
+   the gain.  NULL = off. */
 static const m5000_biquad_t *m5000_filter;
 static int32_t m5000_filter_state[2][2][4];   /* [L/R][biquad]: x1 x2 y1 y2 */
 
@@ -901,11 +902,18 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
    }
    m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
    {
-      /* On unless M5000_Filter=off: the real unit's sound */
+      /* On unless M5000_Filter=off: the real unit's sound.  One design per
+         output path, each taking out what that path does itself - the
+         PWM's interpolation, the Pi jack's low-pass, the Beeb's 7 kHz
+         low-pass from the bus pin - so they do not stack (m5000_filter.h).
+         With the pin on, the jack is not driven (rpi_audio_mute_beeb). */
       const char *f = config_get("M5000_Filter");
-      m5000_filter = (f && strcasecmp(f, "off") == 0)
-                   ? NULL
-                   : (m5000_producer.rate == 48000 ? m5000_filter_48000 : m5000_filter_46875);
+      if (f && strcasecmp(f, "off") == 0)
+         m5000_filter = NULL;
+      else if (m5000_producer.rate == 48000)
+         m5000_filter = m5000_filter_48000;
+      else
+         m5000_filter = m5000_pin_sums ? m5000_filter_46875_pin : m5000_filter_46875_jack;
       memset(m5000_filter_state, 0, sizeof m5000_filter_state);
    }
    audio_claim(&m5000_producer);

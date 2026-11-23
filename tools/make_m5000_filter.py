@@ -16,15 +16,22 @@
 #   1. solve the stage by nodal analysis, then fit two real poles plus one
 #      complex pair to it (better than 0.05 dB);
 #   2. map the poles to z by z = exp(sT) (matched-z);
-#   3. fit a 3-tap numerator so that the digital magnitude, times the hold of
-#      the output it will drive, equals the real unit's: the analogue stage
-#      times the real DAC's sample-and-hold at 46875 Hz.  The Pi's PWM holds
-#      each sample like the real DAC, so at 46875 Hz the target is the
-#      analogue stage alone; HDMI has no hold, so at 48000 Hz the target keeps
-#      the real DAC's.  (A plain bilinear transform is 5 dB too dull at
-#      10 kHz and 26 dB at 18 kHz.)
-#   4. split into two biquads of unity DC gain, quantise to Q2.29, and check
-#      the quantised filter against the target.
+#   3. fit both biquads' numerators (six taps) so that the digital filter,
+#      times the output path it drives, equals the real unit: the analogue
+#      stage times the real DAC's sample-and-hold at 46875 Hz.  One filter
+#      per output path:
+#        jack  46875 Hz - the PWM's 4x linear interpolation (exact) and the
+#              Pi 3B+ headphone jack's own low-pass, 1 pole at 25.8 kHz;
+#        pin   46875 Hz - the same interpolation and the Beeb's audio path
+#              from the 1MHz bus pin: a 2-pole low-pass, 7.0 kHz Q 0.69.
+#              Its 95 Hz high-pass is left alone (no bass boost);
+#        hdmi  48000 Hz - nothing: no hold, the sink is taken as flat.
+#      The paths were MEASURED 2026-11-23 (3B+, Master 128 audio out,
+#      UMC1820; M5000 sine tones 50 Hz-15 kHz with the filter off; each
+#      model within 0.25 dB).  (A plain bilinear transform is 5 dB too dull
+#      at 10 kHz and 26 dB at 18 kHz.)
+#   4. quantise to Q2.29, two biquads of unity DC gain, and check the
+#      quantised filter times its path against the target.
 #
 # Needs numpy and scipy.  Usage: tools/make_m5000_filter.py > src/m5000_filter.h
 
@@ -76,34 +83,53 @@ def fit_poles():
     return [-w1, -w2] + list(np.roots([1, w0 / qf, w0 * w0])), p, err
 
 
-def design(fs, output_holds):
+PWM_OSR = 4
+
+
+def path(name, f):
+    """The magnitude of the output path after the filter, 1.0 at DC."""
+    if name == "hdmi":
+        return np.ones_like(f)
+    fo = PWM_OSR * M5000_RATE
+    interp = (np.sin(np.pi * f / M5000_RATE) / (PWM_OSR * np.sin(np.pi * f / fo))) ** 2
+    pwm = np.abs(interp * np.sinc(f / fo))
+    s = 1j * f
+    if name == "jack":
+        return pwm * np.abs(1 / (1 + s / 25.8e3))
+    f0, q = 7.0e3, 0.69
+    return pwm * np.abs(1 / (1 + s / (f0 * q) + (s / f0) ** 2))
+
+
+def design(fs, path_name):
     poles, p, fit_err = fit_poles()
     zp = np.exp(np.array(poles) / fs)
     pair_real = np.real(np.poly(zp[:2]))          # 1, a1, a2: the two real poles
     pair_cplx = np.real(np.poly(zp[2:]))          # the Sallen-Key pair
-    a = np.polymul(pair_real, pair_cplx)
 
     f = np.linspace(20, 20000, 500)
-    target = np.abs([stage(x) for x in f]) * np.abs(np.sinc(f / M5000_RATE))
-    if output_holds:
-        target = target / np.abs(np.sinc(f / fs))
+    real = np.abs([stage(x) for x in f]) * np.abs(np.sinc(f / M5000_RATE))
+    pth = path(path_name, f)
     zinv = np.exp(-2j * np.pi * f / fs)
 
     def resp(b, a_):
         return np.polyval(b[::-1], zinv) / np.polyval(a_[::-1], zinv)
 
-    def resid(b):
-        w = np.where(f < 15000, 1.0, 0.3)
-        return 20 * np.log10(np.abs(resp(b, a)) / target) * w
+    def unpack(x):
+        b1 = np.array(x[:3])
+        b2 = np.array(x[3:])
+        return b1 / (np.sum(b1) / np.sum(pair_real)), b2 / (np.sum(b2) / np.sum(pair_cplx))
 
-    b = least_squares(resid, [np.sum(a) / 3] * 3).x
-    # two biquads, each 0 dB at DC: the fitted numerator goes with the real
-    # pair, a plain gain with the complex pair
-    b1 = b / (np.sum(b) / np.sum(pair_real))
-    b2 = np.array([np.sum(pair_cplx), 0.0, 0.0])
+    def resid(x):
+        b1, b2 = unpack(x)
+        w = np.where(f < 15000, 1.0, 0.3)
+        return 20 * np.log10(np.abs(resp(b1, pair_real) * resp(b2, pair_cplx)) * pth / real) * w
+
+    x0 = [np.sum(pair_real) / 3] * 3 + [np.sum(pair_cplx), 0.0, 0.0]
+    b1, b2 = unpack(least_squares(resid, x0).x)
     sos = [(b1, pair_real), (b2, pair_cplx)]
 
     def quant(x):
+        assert abs(x) < 4.0, "coefficient outside Q2.29"
         return int(round(x * (1 << Q)))
 
     qsos = [([quant(v) for v in bb], [quant(v) for v in aa[1:]]) for bb, aa in sos]
@@ -112,28 +138,41 @@ def design(fs, output_holds):
         bq = np.array(bb) / (1 << Q)
         aq = np.concatenate([[1.0], np.array(aa) / (1 << Q)])
         h = h * resp(bq, aq)
-    hold = np.abs(np.sinc(f / fs)) if output_holds else 1.0
-    real = np.abs([stage(x) for x in f]) * np.abs(np.sinc(f / M5000_RATE))
-    err = 20 * np.log10(np.abs(h) * hold / real)
-    return qsos, p, fit_err, err, f
+    err = 20 * np.log10(np.abs(h) * pth / real)
+    fg = np.linspace(20, fs / 2 * 0.999, 2000)
+    zg = np.exp(-2j * np.pi * fg / fs)
+    hg = np.ones_like(zg)
+    for bb, aa in qsos:
+        hg = hg * np.polyval((np.array(bb) / (1 << Q))[::-1], zg) / \
+            np.polyval(np.concatenate([[1.0], np.array(aa) / (1 << Q)])[::-1], zg)
+    peak = 20 * np.log10(np.max(np.abs(hg)))
+    return qsos, p, fit_err, err, f, peak
+
+
+FILTERS = (
+    (46875, "jack", "46875_jack", "PWM to the Pi's headphone jack"),
+    (46875, "pin", "46875_pin", "PWM to the Beeb's 1MHz bus audio pin"),
+    (48000, "hdmi", "48000", "HDMI"),
+)
 
 
 def main():
     out = sys.stdout
     out.write("/* m5000_filter.h - GENERATED by tools/make_m5000_filter.py: do not edit.\n"
-              "   The real Music 5000's output stage as two biquads, Q2.%d, per output\n"
-              "   rate.  See the generator for the schematic and the method. */\n\n" % Q)
+              "   The real Music 5000's output stage as two biquads, Q2.%d, one per\n"
+              "   output path: each makes that path sound like the real unit.  See the\n"
+              "   generator for the schematic, the measured paths and the method. */\n\n" % Q)
     out.write("#ifndef M5000_FILTER_H\n#define M5000_FILTER_H\n\n#include <stdint.h>\n\n")
     out.write("#define M5000_FILTER_Q %d\n\n" % Q)
     out.write("typedef struct { int32_t b[3]; int32_t a[2]; } m5000_biquad_t;\n\n")
-    for fs, holds, name in ((46875, True, "46875"), (48000, False, "48000")):
-        qsos, p, fit_err, err, f = design(float(fs), holds)
+    for fs, pth, name, what in FILTERS:
+        qsos, p, fit_err, err, f, peak = design(float(fs), pth)
         w1, w2, w0, qf = p
-        out.write("/* %d Hz (%s): analogue fit %.0f Hz, %.0f Hz, f0 %.0f Hz Q %.3f (%.3f dB);\n"
-                  "   quantised filter vs the real unit: max %.2f dB to 10 kHz, %.2f dB to 20 kHz */\n"
-                  % (fs, "PWM, holds each sample" if holds else "HDMI, no hold",
-                     w1 / 2 / np.pi, w2 / 2 / np.pi, w0 / 2 / np.pi, qf, fit_err,
-                     np.max(np.abs(err[f <= 10000])), np.max(np.abs(err))))
+        out.write("/* %d Hz, %s: analogue fit %.0f Hz, %.0f Hz, f0 %.0f Hz Q %.3f (%.3f dB);\n"
+                  "   quantised filter x path vs the real unit: max %.2f dB to 10 kHz, %.2f dB\n"
+                  "   to 20 kHz; filter peak %.2f dB */\n"
+                  % (fs, what, w1 / 2 / np.pi, w2 / 2 / np.pi, w0 / 2 / np.pi, qf, fit_err,
+                     np.max(np.abs(err[f <= 10000])), np.max(np.abs(err)), peak))
         out.write("static const m5000_biquad_t m5000_filter_%s[2] = {\n" % name)
         for bb, aa in qsos:
             out.write("   { { %d, %d, %d }, { %d, %d } },\n" % (bb[0], bb[1], bb[2], aa[0], aa[1]))
