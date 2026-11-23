@@ -35,6 +35,19 @@ static volatile uint8_t HD_DATA;      /* FIQ writes (data/SEL), main loop reads 
 static volatile bool HD_SEL;          /* FIQ sets on nSEL, main loop clears on BSY */
 static volatile bool HD_IRQ_ENABLE;   /* FIQ writes (IRQ register), main loop reads */
 
+/* A block being moved by the FIQ (hd_fiq_transfer): the data-register
+   callbacks step through it themselves, so the next byte is on the bus -
+   or the last one stored - before the host comes back, however long the
+   main loop or an IRQ handler is away.  ADFS's sector loops take each byte
+   ~5 us after the last without looking at REQ: a main loop that had to go
+   round between bytes hung it whenever an IRQ ran long there.  Armed by
+   the main loop with FIQ masked, disarmed by it or by nRST (bus_reset);
+   len 0 = none. */
+static const uint8_t *volatile hd_xfer_src;   /* data-in: the host's bytes */
+static uint8_t *volatile hd_xfer_dst;         /* data-out: where the host's go */
+static volatile uint32_t hd_xfer_idx;         /* bytes taken / given so far */
+static volatile uint32_t hd_xfer_len;
+
 #define CLEAR     0
 #define ACTIVE    1
 
@@ -83,22 +96,42 @@ static void hd_emulator_status(uint8_t bit, bool state);
    consistent register. */
 static void hd_emulator_write_data(unsigned int gpio)
 {
-   HD_DATA = GET_DATA(gpio);
-   Pi1MHz_MemoryWrite_FIQ(HD_ADDR, GET_DATA(gpio));
-   hd_emulator_status(STATUS_REQ, CLEAR);
-   HD_ACK = ACTIVE;
 #ifdef DEBUG
    hd_ev_writes++;
 #endif
+   const uint8_t d = GET_DATA(gpio);
+   HD_DATA = d;
+   Pi1MHz_MemoryWrite_FIQ(HD_ADDR, d);
+   if (hd_xfer_len && hd_xfer_dst) {
+      uint32_t i = hd_xfer_idx;
+      hd_xfer_dst[i++] = d;
+      hd_xfer_idx = i;
+      if (i < hd_xfer_len)
+         return;                       /* REQ stays: ready for the next */
+      hd_xfer_len = 0;                 /* the block is in */
+   }
+   hd_emulator_status(STATUS_REQ, CLEAR);
+   HD_ACK = ACTIVE;
 }
 
 static void hd_emulator_read_data(unsigned int gpio __attribute__((unused)))
 {
-   hd_emulator_status(STATUS_REQ, CLEAR);
-   HD_ACK = ACTIVE;
 #ifdef DEBUG
    hd_ev_reads++;
 #endif
+   if (hd_xfer_len && hd_xfer_src) {
+      const uint32_t i = hd_xfer_idx + 1u;
+      hd_xfer_idx = i;
+      if (i < hd_xfer_len) {
+         /* the next byte is on the bus before the host can come back for
+            it, and REQ stays asserted - a real adapter with it latched */
+         Pi1MHz_MemoryWrite_FIQ(HD_ADDR, hd_xfer_src[i]);
+         return;
+      }
+      hd_xfer_len = 0;                 /* the last byte taken */
+   }
+   hd_emulator_status(STATUS_REQ, CLEAR);
+   HD_ACK = ACTIVE;
 }
 
 static void hd_emulator_nSEL(unsigned int gpio)
@@ -385,6 +418,7 @@ void hd_emulator_bus_reset(void)
    HD_ACK = CLEAR;
    HD_SEL = CLEAR;
    HD_IRQ_ENABLE = CLEAR;
+   hd_xfer_len = 0;              /* a block in flight is dead */
    hd_juke_pending = 0;          /* a poke latched just before a BREAK must not fire after the re-init */
    scsiReset(scsiid);
    _restore_cpsr(cpsr);
@@ -596,21 +630,6 @@ void hd_audio_service(void)
 #endif
 }
 
-// BeebSCSI's cli()/sei() around each sector's byte loop (cpuspecific.h): the
-// audio DMA interrupt must not render between two bytes - ADFS's 6502 loop
-// reads each ~5 us after its ACK without checking REQ, and a pause there
-// hangs it.  Only that interrupt: a render is tens of us, the other IRQ
-// sources are short, and the UART's must not lose serial bytes.
-void hostadapterTransferBegin(void)
-{
-   audio_irq_hold();
-}
-
-void hostadapterTransferEnd(void)
-{
-   audio_irq_release();
-}
-
 // Databus manipulation functions -------------------------------------------------------
 
 // Read a byte from the databus (directly)
@@ -656,8 +675,74 @@ void hostadapterWriteByte(uint8_t databusValue)
 // Host reads data from SCSI device using DMA transfer (reads a block of
 // length bytes: the LUN's block size, 128 to 2048)
 // Returns number of bytes transferred (for debug in case of DMA failure)
+/* One block through the FIQ (hd_xfer_*): src for data-in, dst for
+   data-out.  The main loop only arms it and waits - for the last byte, a
+   selection or nRST (the host restarted), or HD_ACK_TIMEOUT_US without a
+   byte moving (a wedged host).  Returns the bytes moved, as the byte loops
+   below do. */
+static uint32_t hd_fiq_transfer(const uint8_t *src, uint8_t *dst, uint32_t length)
+{
+   unsigned int cpsr = _disable_interrupts_cspr();   /* no host access mid-arm */
+   hd_xfer_src = src;
+   hd_xfer_dst = dst;
+   hd_xfer_idx = 0;
+   hd_xfer_len = length;
+   if (src)
+      Pi1MHz_MemoryWrite(HD_ADDR, src[0]);
+   hostadapterWriteRequestFlag(ACTIVE);
+   _restore_cpsr(cpsr);
+
+   uint32_t counter = 0, last = 0;
+   uint32_t start = RPI_GetSystemTime();
+   while (hd_xfer_len && (HD_SEL == CLEAR) && !Pi1MHz_is_rst_active()) {
+      if ((++counter & 0xFFu) == 0u) {
+         const uint32_t idx = hd_xfer_idx;
+         const uint32_t now = RPI_GetSystemTime();
+         if (idx != last) {
+            last = idx;
+            start = now;
+            continue;
+         }
+         const uint32_t waited = now - start;
+#ifdef DEBUG
+         if (waited > hd_ack_wait_max_us)
+            hd_ack_wait_max_us = waited;
+#endif
+         if (waited >= HD_ACK_TIMEOUT_US) {
+#ifdef DEBUG
+            hd_ack_timeouts++;
+#endif
+            break;
+         }
+         /* A host that has paused mid-block: feed the audio meanwhile -
+            safe at any moment now, the FIQ moves the bytes. */
+         if (waited > 100u)
+            audio_pump();
+      }
+   }
+
+   cpsr = _disable_interrupts_cspr();
+   const uint32_t moved = hd_xfer_idx;
+   /* still armed = the wait gave up (timeout, SEL, nRST); disarmed short =
+      hd_emulator_bus_reset() did it - an nRST that may be over already */
+   const bool disarmed_short = (hd_xfer_len == 0u) && (moved < length);
+   hd_xfer_len = 0;
+   _restore_cpsr(cpsr);
+   if (moved < length) {
+      hd_emulator_status(STATUS_REQ, CLEAR);
+      if (disarmed_short || (HD_SEL != CLEAR) || Pi1MHz_is_rst_active())
+         hd_host_restarted = true;
+   }
+   return moved;
+}
+
 uint32_t hostadapterPerformReadDMALen(const uint8_t *dataBuffer, uint32_t length)
 {
+   /* With the adapter's interrupt enabled every REQ also raises nIRQ, which
+      the byte loop below does per byte: that stays on the main loop. */
+   if (!HD_IRQ_ENABLE && length)
+      return hd_fiq_transfer(dataBuffer, NULL, length);
+
    uint32_t currentByte = 0;
 
    // Loop to write bytes (unless a reset condition is detected)
@@ -691,6 +776,9 @@ uint32_t hostadapterPerformReadDMA(const uint8_t *dataBuffer)
 // Returns number of bytes transferred (for debug in case of DMA failure)
 uint32_t hostadapterPerformWriteDMALen(uint8_t *dataBuffer, uint32_t length)
 {
+   if (!HD_IRQ_ENABLE && length)
+      return hd_fiq_transfer(NULL, dataBuffer, length);
+
    uint32_t currentByte = 0;
 
    // Loop to read bytes (unless a reset condition is detected)

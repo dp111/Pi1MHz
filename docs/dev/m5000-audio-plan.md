@@ -1,4 +1,4 @@
-STATUS (2026-11-23, branch m5000-audio up to e06db2ad/ac24633c): BUILT and
+STATUS (2026-11-23, branch m5000-audio): BUILT and
 measured on the 3B+ bench - see "As built" directly below, which supersedes
 the plan underneath it.  The plan body is kept as the record of why; where it
 and "As built" differ, "As built" is right.  MEASURED / INFERRED as labelled.
@@ -52,12 +52,18 @@ summed to 3.36, 99th percentile 3.9).  Autorange still halves on a clip.
 ## Disc access
 
 ADFS takes each byte of a sector ~5 us after the last without checking REQ
-(ADFS-multi-target: HD_DataTransfer256, L8BA2), so the IRQ render must never
-land between two bytes of a sector.  As committed (ac24633c) BeebSCSI's
-cli()/sei() hold only the audio DMA interrupt for each sector's byte loop
-and flatten the buffers (a gap, not a buzz).  Next (in test): the FIQ moves
-the sector's bytes itself, so no IRQ handler can come between them and the
-hold goes.
+(ADFS-multi-target: HD_DataTransfer256, L8BA2, BGET/BPUT), so nothing may come
+between two bytes of a block.  The FIQ moves a block's bytes itself
+(harddisc_emulator.c, hd_fiq_transfer): the data-register callbacks put the
+next byte on the bus, or store the host's, and keep REQ up to the last.  No
+IRQ handler, however long, can come between them, and the synth keeps
+playing through disc access (underruns over 30 ADFS loads: 9, against 1051
+with the earlier audio-IRQ hold).  MEASURED on the 3B+: ADFS loads with a
+note playing; with a deliberate 50 us of IRQ work every vsync (the old path
+hung, this did not); three 16 KB *SAVE/*LOAD checksums.  Host test
+src/tests/hostadapter (with a control and mutation checks).  With the
+adapter's own interrupt enabled a transfer keeps the main-loop byte loop;
+no ADFS/VFS data phase runs that way (INFERRED from the ADFS source).
 
 ---
 
