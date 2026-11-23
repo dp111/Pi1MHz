@@ -1,6 +1,6 @@
 #!/bin/sh -e
 # Host test of the BBC screen-memory codec (src/framebuffer/bbcscreen.c): the Pi's
-# own VDU code, encoded, against screen memory recorded from a real Master ROM
+# own VDU code, encoded, against main and shadow screen memory recorded from a real Master ROM
 # (tools/bbcscreen_golden.py, Beebium), and a decode/encode round trip.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -18,6 +18,7 @@ for v in "$HERE"/golden/*.vdu; do
    c=$(basename "$v" .vdu)
    cp "$v" "$HERE/golden/$c.start" "$B/"
    gzip -dc "$HERE/golden/$c.beeb.gz" > "$B/$c.beeb"
+   gzip -dc "$HERE/golden/$c.lynne.gz" > "$B/$c.lynne"
    cases="$cases $c"
 done
 "$B/t" "$B" $cases

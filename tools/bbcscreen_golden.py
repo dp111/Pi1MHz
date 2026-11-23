@@ -2,11 +2,16 @@
 """Record the golden screen memory for src/tests/bbcscreen from a real Master ROM.
 
 For each case in src/tests/bbcscreen/golden/<case>.vdu (VDU bytes, decimal), run
-the bytes on Beebium's Master 128 (MOS 3.20 ROM) from a BASIC program, then read
-back the screen memory [base, &8000) and the CRTC start address (&350/&351) and
-write golden/<case>.beeb.gz (the bytes) and golden/<case>.start (the address).
+the bytes on Beebium's Master 128 (MOS 3.20 ROM) from a BASIC program.  The
+bytes are the stream the Pi sees: a shadow-state report, 23,0,254,a,x,0,0,0,0,0,
+is made on the Beeb as the OSBYTE it reports (A=a, X=x).  Each case starts
+from VDU 22,7,22,0 (on the Pi too), so both screens start cleared.  Then read back the
+main screen memory [base, &8000), the shadow one (LYNNE), the CRTC start
+address (&350/&351) and the screen on show (ACCCON bit 0), and write
+golden/<case>.beeb.gz, <case>.lynne.gz and <case>.start ("start display").
 src/tests/bbcscreen runs the same bytes through the Pi's own VDU code and checks
-that bbc_screen_encode() gives these bytes exactly.
+that bbc_screen_encode() of both buffers gives these bytes exactly, and that
+the Pi shows the same screen.
 
 Needs Beebium (beebium.client) and basictool.  Only needed to add or re-record
 cases; the host test itself uses the recorded files.
@@ -25,12 +30,23 @@ BASE = {0: 0x3000, 1: 0x3000, 2: 0x3000, 3: 0x4000, 4: 0x5800, 5: 0x5800, 6: 0x6
 
 def record(name):
     vdu = [int(x) for x in open(os.path.join(GOLD, name + ".vdu")).read().split()]
-    assert vdu[0] == 22
-    mode = vdu[1]
-    prog = ("10 READ N%:FOR I%=1 TO N%:READ B%:VDU B%:NEXT\n20 REPEAT UNTIL FALSE\n"
-            "100 DATA " + str(len(vdu)) + "\n")
-    for i in range(0, len(vdu), 20):
-        prog += "%d DATA %s\n" % (101 + i // 20, ",".join(str(x) for x in vdu[i:i + 20]))
+    # a state report becomes its OSBYTE: -1,a,x in the DATA
+    data, i = [], 0
+    while i < len(vdu):
+        if vdu[i:i + 3] == [23, 0, 254] and i + 10 <= len(vdu):
+            data += [-1, vdu[i + 3], vdu[i + 4]]
+            i += 10
+        else:
+            data.append(vdu[i])
+            i += 1
+    # HIMEM below the screens, so BASIC's stack never lands in them; MODE 7 then
+    # MODE 0 first, as src/tests/bbcscreen does on the Pi: both start cleared
+    prog = ("5 HIMEM=&3000:VDU 22,7,22,0\n"
+            "10 READ N%:FOR I%=1 TO N%:READ B%:IF B%<0 READ A%,X%:I%=I%+2:CALL &FFF4 ELSE VDU B%\n"
+            "15 NEXT\n20 REPEAT UNTIL FALSE\n"
+            "100 DATA " + str(len(data)) + "\n")
+    for i in range(0, len(data), 20):
+        prog += "%d DATA %s\n" % (101 + i // 20, ",".join(str(x) for x in data[i:i + 20]))
     tok = subprocess.run([BASICTOOL, "-t", "-", "-"], input=prog.encode(), capture_output=True, check=True).stdout
     bbc = Beebium.launch(server=SERVER, variant="master-128", preset=PRESET)
     try:
@@ -42,15 +58,20 @@ def record(name):
         bbc.basic.type_and_enter("RUN")
         bbc.run_for_emulated_seconds(6)
         ram = bbc.memory.region("main_ram").peek
+        mode = ram.read(0x355, 1)[0]                               # the MOS's MODE
         s = ram.read(0x350, 2)
         start = s[0] | (s[1] << 8)
-        data = ram.read(BASE[mode], 0x8000 - BASE[mode])
+        main = ram.read(BASE[mode], 0x8000 - BASE[mode])
+        lynne = bbc.memory.region("lynne").peek.read(BASE[mode], 0x8000 - BASE[mode])
+        display = bbc.memory.address.bus.read(0xFE34, 1)[0] & 1   # ACCCON D
     finally:
         bbc.close()
-    with open(os.path.join(GOLD, name + ".beeb.gz"), "wb") as f:
-        f.write(gzip.compress(data, mtime=0))   # mtime 0: the same bytes record the same file
-    open(os.path.join(GOLD, name + ".start"), "w").write("0x%04X\n" % start)
-    print("%s: MODE %d, start &%04X, %d bytes, %d non-zero" % (name, mode, start, len(data), sum(1 for b in data if b)))
+    for ext, data in ((".beeb.gz", main), (".lynne.gz", lynne)):
+        with open(os.path.join(GOLD, name + ext), "wb") as f:
+            f.write(gzip.compress(data, mtime=0))   # mtime 0: the same bytes record the same file
+    open(os.path.join(GOLD, name + ".start"), "w").write("0x%04X %d\n" % (start, display))
+    print("%s: MODE %d, start &%04X, shows %s; non-zero bytes: main %d, shadow %d" % (name, mode & 7, start,
+          "shadow" if display else "main", sum(1 for b in main if b), sum(1 for b in lynne if b)))
 
 names = sys.argv[1:] or sorted(f[:-4] for f in os.listdir(GOLD) if f.endswith(".vdu"))
 for n in names:

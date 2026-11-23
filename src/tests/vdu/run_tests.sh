@@ -15,5 +15,5 @@ D=$SRC/framebuffer
 gcc -O1 -g -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I"$D" -I"$SRC" \
     -Wl,--wrap=screen_allocate_buffer,--wrap=screen_update_palette_entry -o "$B/test_vdu" \
     "$HERE/test_vdu.c" "$ROOT/tools/vdutest/stubs.c" \
-    "$D/framebuffer.c" "$D/screen_modes.c" "$D/primitives.c" "$D/fonts.c" "$D/teletext.c" -lm
+    "$D/framebuffer.c" "$D/screen_modes.c" "$D/primitives.c" "$D/fonts.c" "$D/teletext.c" "$D/bbcscreen.c" -lm
 "$B/test_vdu"

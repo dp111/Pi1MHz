@@ -41,7 +41,7 @@ bool framebuffer_export_get_info(framebuffer_export_info_t *info)
    if (pitch != 0u && height > (UINT32_C(0xFFFFFFFF) / pitch))
       return false;
 
-   info->address        = fb_get_address();
+   info->address        = fb_get_display_address();   /* what the screen shows */
    info->width          = width;
    info->height         = height;
    info->pitch          = pitch;

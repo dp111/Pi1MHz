@@ -100,6 +100,18 @@ static g_clip_window_t g_window;
 // Text or graphical cursor for printing characters
 static int8_t text_at_g_cursor;
 
+// The Master's shadow screen (docs/dev/shadow-screen-plan.md).  The helper's
+// hooks report OSBYTEs 112-114 (SHADOW_STATE_REG); until they have, shadow_live
+// is false and VDU draws into and shows one screen, as ever - so a Model B,
+// or a Master without the hooks, is unchanged.  The rule, measured on MOS 3.20
+// (beebjit, test S1): a MODE is a shadow one if its number has bit 7 set or
+// OSBYTE 114 last set 0; a MODE resets OSBYTE 112 and 113 to 0; 0 means
+// "as the MODE", 1 the main screen, 2 the shadow one.
+static bool    shadow_live;
+static uint8_t shadow_v112, shadow_v113;   // OSBYTE 112 (draw), 113 (display)
+static uint8_t shadow_v114 = 1;            // OSBYTE 114: 0 = the next MODE is a shadow one
+static bool    shadow_mode;                // this MODE is a shadow one
+
 // Vsync flag
 static volatile int vsync_flag = 0;
 
@@ -111,6 +123,9 @@ static volatile uint8_t flash_space_time = 25;
 #define VDU_QSIZE 8192
 // VDU 23,0,<this>: the copy cursor report (edit_cursor_emit), not a CRTC register
 #define EDIT_CURSOR_REG 0xFFu
+// VDU 23,0,<this>,a,x,...: the Master's shadow-screen state (shadow_state), not
+// a CRTC register either
+#define SHADOW_STATE_REG 0xFEu
 // The copy cursor stubs (fb_edit_cursor_init): offsets from their base
 #define EDIT_REMV_OFF 0x00u   // the REMV stub: JMP (idle) or CMP (reporting) old REMV
 #define EDIT_INSV_OFF 0x1Au   // the INSV stub: a keyboard-buffer key arms the REMV stub
@@ -271,6 +286,7 @@ static void edit_cursor_right(void);
 static void text_area_scroll(scroll_dir_t dir);
 static void update_g_cursors(int16_t x, int16_t y);
 static void change_mode(screen_mode_t *new_screen);
+static void shadow_apply(void);
 static void set_graphics_area(const screen_mode_t *scr, const g_clip_window_t *window);
 static int read_character(int x_pos, int y_pos);
 
@@ -501,6 +517,9 @@ static void invert_cursor(int x_pos, int y_pos, int start, int end) {
       it; elsewhere - 256 colours, 16/32 bpp - XOR with white is the inverse
       already, or the nearest there is. */
    pixel_t flip = fb_cursor_mirror(screen) ? (pixel_t)0x80u : white_col;
+   // The cursor is the CRTC's, so it is on the screen shown, which on a
+   // Master need not be the one VDU draws into (shadow_apply)
+   unsigned char *draw_buf = fb_use_display();
    for (int i = start; i <= end; i++) {
       for (int j = 0; j < font_width; j++) {
          pixel_t col = screen->get_pixel(screen, x + j, y - i);
@@ -508,6 +527,7 @@ static void invert_cursor(int x_pos, int y_pos, int start, int end) {
          screen->set_pixel(screen, x + j, y - i, col);
       }
    }
+   fb_use_draw(draw_buf);
 }
 
 static void update_cursors(void) {
@@ -683,6 +703,9 @@ static void change_mode(screen_mode_t *new_screen) {
          screen->init(screen, &font_normal);
       }
    }
+   // the screens this MODE draws into and shows, before the clear below
+   // clears the one it draws into
+   shadow_apply();
    // reset the screen to it's default state
    screen->reset(screen);
    // Return the text cell to the mode's native grid.  The splash screen
@@ -834,6 +857,7 @@ static void text_cursor_tab(const uint8_t *buf) {
 static void text_area_clear(const uint8_t *buf) {
    int tmp = disable_cursors();
    screen->clear(screen, &t_window, c_bg_col);
+   fb_text_cleared(screen, &t_window);
    if (tmp) {
       enable_cursors();
    }
@@ -934,12 +958,51 @@ static void graphics_delete(const uint8_t *buf) {
 // VDU 23 commands
 // ==========================================================================
 
+// Point drawing and the display at the screens the state selects.  The
+// cursor is on the screen shown, so it comes off before that can change.
+static void shadow_apply(void) {
+   bool draw = false, display = false;
+   if (shadow_live) {
+      draw    = shadow_v112 ? shadow_v112 == 2 : shadow_mode;
+      display = shadow_v113 ? shadow_v113 == 2 : shadow_mode;
+   }
+   int tmp = disable_cursors();
+   fb_shadow_select(screen, draw, display);
+   if (tmp) {
+      enable_cursors();
+   }
+}
+
+// VDU 23,0,SHADOW_STATE_REG,a,x,b,c,d: the helper's report of the shadow state.
+// a = 112, 113 or 114: that OSBYTE has been made with X = x (after the MOS).
+// a = 0: the whole state, when the hooks go in - x, b, c = OSBYTE 112, 113,
+// 114, and d = 1 if the current MODE is a shadow one.
+static void shadow_state(const uint8_t *buf) {
+   switch (buf[0]) {
+   case 0:
+      shadow_v112 = buf[1];
+      shadow_v113 = buf[2];
+      shadow_v114 = buf[3];
+      shadow_mode = buf[4] != 0;
+      break;
+   case 112: shadow_v112 = buf[1]; break;
+   case 113: shadow_v113 = buf[1]; break;
+   case 114: shadow_v114 = buf[1]; break;
+   default:  return;
+   }
+   shadow_live = true;
+   shadow_apply();
+}
+
 static void vdu23_0(const uint8_t *buf) {
    // VDU 23,0: Write CRTC Register
    int tmp;
    switch (buf[1]) {
    case EDIT_CURSOR_REG:
       edit_cursor_report(buf[2], buf[3], buf[4]);
+      break;
+   case SHADOW_STATE_REG:
+      shadow_state(buf + 2);
       break;
    case 10:
    case 11:
@@ -1631,6 +1694,10 @@ static void vdu_20(const uint8_t *buf) {
 static void vdu_22(const uint8_t *buf) {
    vdu_enabled = true; // a mode change always re-enables the VDU drivers
    uint8_t mode = buf[1] & 0x7F; // Map MODE 128 to MODE 0, etc
+   // ... and bit 7, or OSBYTE 114, makes it a shadow one; a MODE puts OSBYTE
+   // 112 and 113 back to "as the MODE" (shadow_live)
+   shadow_mode = (buf[1] & 0x80) || shadow_v114 == 0;
+   shadow_v112 = shadow_v113 = 0;
    screen_mode_t *new_screen = get_screen_mode(mode);
    if (new_screen != NULL) {
       change_mode(new_screen);
@@ -2302,7 +2369,7 @@ int32_t fb_read_vdu_variable(vdu_variable_t v) {
       return (int)(fb_get_address());
    case V_DISPLAYSTART:
       // As used by display hardware
-      return (int)(fb_get_address());
+      return (int)(fb_get_display_address());
    case V_TOTALSCREENSIZE:
       return screen->height * screen->pitch;
    case V_GPLFMD:

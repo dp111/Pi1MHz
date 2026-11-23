@@ -10,8 +10,29 @@
 #include "teletext.h"
 #include "framebuffer.h"
 #include "../mouseredirect.h"
+#include "bbcscreen.h"
 
+/* The buffer VDU draws into: every set_pixel/fill_hline/scroll uses it. */
 unsigned char* fb = NULL;
+
+/* The Master's shadow screen (docs/dev/shadow-screen-plan.md).  Both screens
+   share one CRTC, so one mode, palette and VDU state: only the pixels
+   differ.  fb_buf[0] is the main screen, fb_buf[1] the shadow one, which
+   exists only once a selection has asked for it (fb_shadow_select), only in
+   MODEs 0-6, and only for the screen mode it was made for (fb_buf1_screen).
+   fb is fb_buf[fb_draw]; the HVS plane shows fb_buf[fb_disp].  Until
+   something selects the shadow screen both are 0: one buffer, as ever. */
+static unsigned char *fb_buf[2];
+static uint32_t fb_handle[2];
+static const screen_mode_t *fb_buf1_screen;
+static uint8_t fb_draw, fb_disp;
+/* Where the CRTC start is, as bytes past the mode's base: hardware scrolls
+   move it a row at a time, a full-screen CLS or a MODE puts it back (MEASURED
+   on MOS 3.20, src/tests/bbcscreen s7-s12).  Both screens hang off it, so the
+   one VDU is not drawing into moves with it (fb_start_move).  fb_tail[n] is
+   screen n's bytes off the picture (bbc_screen_move_start). */
+static uint32_t fb_start_off;
+static uint8_t fb_tail[2][BBC_SCREEN_TAIL_MAX];
 
 /* Last-resort framebuffer.  The VDU code keeps running whatever the GPU says,
    and set_pixel is far too hot to carry a NULL test - so if a buffer cannot be
@@ -34,6 +55,9 @@ typedef struct {
 } rectangle_t;
 
 #define SCREEN_PLANE 1
+
+static void fb_start_move(const screen_mode_t *screen, int32_t delta);
+static bool shadow_capable(const screen_mode_t *screen);
 
 // ==========================================================================
 // Screen Mode Definitions
@@ -870,11 +894,20 @@ static void null_handler( screen_mode_t *screen, int mark) {
 
 void default_init_screen(screen_mode_t *screen, font_t *font) {
 
-   static uint32_t handle;
+   uint32_t handle;
 
    screen_plane_enable(SCREEN_PLANE, false);
    mouse_redirect_mouseoff();
-   screen_release_buffer(handle); // doesn't do anything if fb is NULL
+   /* both screens go: a new mode starts on the main one, and the caller
+      (change_mode) re-selects the shadow screen if the mode asks for it */
+   screen_release_buffer(fb_handle[0]); // doesn't do anything if fb is NULL
+   screen_release_buffer(fb_handle[1]);
+   fb_handle[1] = 0;
+   fb_buf[1] = NULL;
+   fb_buf1_screen = NULL;
+   fb_draw = fb_disp = 0;
+   fb_start_off = 0;
+   memset(fb_tail, 0, sizeof fb_tail);
    screen->pitch = (screen->width << (uint32_t) screen->log2bpp) >>3;
    /* No guard line: the scaler clamps at its source edge and never reads
       outside the picture - proven by filling the guard with the background
@@ -898,6 +931,10 @@ void default_init_screen(screen_mode_t *screen, font_t *font) {
       handle = 0;
    } else {
       fb = (unsigned char *) temp;
+   }
+   fb_buf[0] = fb;
+   fb_handle[0] = handle;
+   if (temp != 0) {
       /* The new plane and the palette that follows it go in during blanking:
          see screen_wait_blanking. */
       screen_wait_blanking();
@@ -952,6 +989,11 @@ void default_scroll_screen(screen_mode_t *screen, const t_clip_window_t *text_wi
    // Convert text window to screen graphics coordinates (0,0 = bottom left)
    to_rectangle(screen, text_window, &r);
    rectangle_t blank = r;
+   if ((dir == SCROLL_UP || dir == SCROLL_DOWN) && is_full_screen(screen, &r) && shadow_capable(screen)) {
+      /* the Beeb scrolls a full-screen text window in hardware: the start moves a row */
+      const int32_t row = (int32_t)bbc_screen_row_bytes(screen->mode_num);
+      fb_start_move(screen, dir == SCROLL_UP ? row : -row);
+   }
    if (dir == SCROLL_UP && is_full_screen(screen, &r)) {
       // Scroll the screen upwards one row, and clear the bottom text line to the background colour
 #if 0 /* Dead (review 2026-10-06 V10): the bottom line is blanked a pixel at
@@ -1306,6 +1348,137 @@ screen_mode_t *get_screen_mode(int mode_num) {
 uint32_t fb_get_address(void) {
 //cppcheck-suppress CastAddressToIntegerAtReturn
    return (uint32_t) fb;
+}
+
+// ==========================================================================
+// Shadow screen (see fb_buf)
+// ==========================================================================
+
+/* The MODEs whose screen memory the Master can double: 0-6, at the Beeb's
+   resolution in logical colours (bbcscreen.h); MODE 7 and the custom modes
+   stay on one buffer. */
+static bool shadow_capable(const screen_mode_t *screen)
+{
+   return screen->mode_num <= 6 && screen->log2bpp == 3 &&
+          !(screen->mode_flags & F_TELETEXT) && fb_buf[0] != fb_last_resort;
+}
+
+bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
+{
+   if ((draw || display) && fb_buf1_screen != screen) {
+      /* a shadow screen for this mode: made the first time one is asked for
+         (a mode change released the last one), cleared as a MODE clears */
+      if (fb_buf[1] != NULL) {
+         screen_release_buffer(fb_handle[1]);
+         fb_buf[1] = NULL;
+         fb_handle[1] = 0;
+      }
+      fb_buf1_screen = NULL;
+      uint32_t temp = 0;
+      if (shadow_capable(screen))
+         temp = screen_allocate_buffer((uint32_t)screen->pitch * (uint32_t)screen->height, &fb_handle[1]);
+      if (temp != 0) {
+         fb_buf[1] = (unsigned char *)temp;
+         fb_buf1_screen = screen;
+         memset(fb_tail[1], 0, sizeof fb_tail[1]);
+         unsigned char *draw_buf = fb;
+         fb = fb_buf[1];
+         screen->clear(screen, NULL, 0);
+         fb = draw_buf;
+      } else {
+         fb_handle[1] = 0;
+         draw = display = false;           /* no second screen: the main one */
+      }
+   }
+   fb_draw = draw;
+   fb = fb_buf[fb_draw];
+   if (fb_disp != (uint8_t)display) {
+      fb_disp = display;
+      if (fb_buf[0] != fb_last_resort)
+         screen_set_RGB_buffer(SCREEN_PLANE, (uint32_t)fb_buf[fb_disp]);
+   }
+   return draw || display;
+}
+
+uint32_t fb_get_display_address(void) {
+//cppcheck-suppress CastAddressToIntegerAtReturn
+   return (uint32_t) fb_buf[fb_disp];
+}
+
+unsigned char *fb_use_display(void)
+{
+   unsigned char *draw_buf = fb;
+   fb = fb_buf[fb_disp];
+   return draw_buf;
+}
+
+void fb_use_draw(unsigned char *draw_buf)
+{
+   fb = draw_buf;
+}
+
+/* Turn a whole buffer over by `lines` pixel lines: > 0 up (the top ones
+   come round to the bottom), < 0 down.  A row at a time through tmp when it
+   fits, which is every scroll; three reversals otherwise (a CLS after many). */
+static void rotate_lines(unsigned char *buf, const screen_mode_t *screen, int lines)
+{
+   static unsigned char tmp[32 * 640];
+   const size_t total = (size_t)screen->pitch * (size_t)screen->height;
+   size_t n = ((size_t)(lines < 0 ? -lines : lines) * (size_t)screen->pitch) % total;
+   if (n == 0)
+      return;
+   if (lines < 0)
+      n = total - n;                       /* down by n = up by total - n */
+   if (n <= sizeof tmp) {
+      memcpy(tmp, buf, n);
+      memmove(buf, buf + n, total - n);
+      memcpy(buf + total - n, tmp, n);
+   } else if (total - n <= sizeof tmp) {
+      memcpy(tmp, buf + n, total - n);
+      memmove(buf + total - n, buf, n);
+      memcpy(buf, tmp, total - n);
+   } else {
+      for (size_t i = 0, j = n - 1; i < j; i++, j--)       { unsigned char t = buf[i]; buf[i] = buf[j]; buf[j] = t; }
+      for (size_t i = n, j = total - 1; i < j; i++, j--)   { unsigned char t = buf[i]; buf[i] = buf[j]; buf[j] = t; }
+      for (size_t i = 0, j = total - 1; i < j; i++, j--)   { unsigned char t = buf[i]; buf[i] = buf[j]; buf[j] = t; }
+   }
+}
+
+/* The CRTC start moves by delta bytes.  The screen VDU is not drawing into
+   keeps its bytes where they are, so its picture moves (a hardware scroll
+   turns it over with wrap; nothing clears it); the one it draws into has its
+   picture moved by VDU itself, so only its tail follows.  Where the screen
+   memory is whole rows (MODEs 0-2, 4, 5) moving the picture is a rotate by
+   8 lines a row; MODEs 3 and 6 carry a tail and go through the codec. */
+static void fb_start_move(const screen_mode_t *screen, int32_t delta)
+{
+   if (!shadow_capable(screen))
+      return;
+   const int mode = screen->mode_num;
+   const int32_t size = (int32_t)bbc_screen_size(mode);
+   if (fb_buf[1] != NULL && fb_buf1_screen == screen) {
+      const unsigned other = fb_draw ^ 1u;
+      if (bbc_screen_tail_size(mode) == 0) {
+         rotate_lines(fb_buf[other], screen, (int)(delta / (int32_t)bbc_screen_row_bytes(mode)) * 8);
+      } else {
+         bbc_screen_move_start(fb_buf[other], (uint32_t)screen->pitch, mode, delta, fb_tail[other]);
+         bbc_screen_move_tail(fb_buf[fb_draw], (uint32_t)screen->pitch, mode, delta, fb_tail[fb_draw]);
+      }
+   }
+   fb_start_off = (uint32_t)((((int32_t)fb_start_off + delta) % size + size) % size);
+}
+
+void fb_text_cleared(const screen_mode_t *screen, const t_clip_window_t *text_window)
+{
+   rectangle_t r;
+   to_rectangle(screen, text_window, &r);
+   if (!is_full_screen(screen, &r) || !shadow_capable(screen))
+      return;
+   /* the whole screen memory is cleared, the start goes back to the base */
+   if (fb_start_off != 0)
+      fb_start_move(screen, -(int32_t)fb_start_off);
+   memset(fb_tail[fb_draw], 0, sizeof fb_tail[fb_draw]);
+   fb_start_off = 0;
 }
 
 int32_t fb_read_mode_variable(mode_variable_t v, const screen_mode_t *screen) {

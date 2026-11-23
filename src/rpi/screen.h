@@ -17,6 +17,7 @@ void screen_wait_blanking( void );
 void screen_create_RGB_plane( uint32_t planeno, uint32_t width , uint32_t height, float par, uint32_t colour_depth, uint32_t buffer );
 void screen_plane_enable(uint32_t planeno, bool enable);
 void screen_plane_alpha(uint32_t planeno, uint32_t alpha);
+void screen_set_RGB_buffer(uint32_t planeno, uint32_t buffer);
 void screen_update_palette_entry(uint32_t entry, uint32_t r, uint32_t g, uint32_t b);
 void screen_set_highlight(bool on);   /* VP5 *VOHIGHLIGHT keyed-palette inverse */
 void screen_plane_treatment(uint32_t planeno, uint32_t palette_flags, uint32_t alpha);  /* VP mixer look; survives a plane rebuild */

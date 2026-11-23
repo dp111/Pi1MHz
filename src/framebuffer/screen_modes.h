@@ -166,6 +166,22 @@ screen_mode_t *get_screen_mode(int mode_num);
 
 uint32_t fb_get_address(void);
 
+/* The Master's shadow screen.  fb_shadow_select makes VDU draw into the main
+   (false) or shadow (true) screen and the HVS show `display`; the shadow
+   buffer is made on demand, for MODEs 0-6 only - false and false, or a mode
+   that cannot, is one buffer as ever.  Returns whether a shadow screen is in
+   use.  fb_get_display_address is the buffer on show; fb_use_display points
+   the drawing calls at it (the cursor, the pointer: they belong to the CRTC,
+   not to VDU) and returns what fb_use_draw puts back. */
+bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display);
+uint32_t fb_get_display_address(void);
+unsigned char *fb_use_display(void);
+void fb_use_draw(unsigned char *draw_buf);
+/* VDU has cleared the text window: a full-screen one is a CLS (or a MODE),
+   which on the Beeb clears all the screen memory and puts the CRTC start back
+   to the base - the screen not drawn into moves back with it */
+void fb_text_cleared(const screen_mode_t *screen, const t_clip_window_t *text_window);
+
 int32_t fb_read_mode_variable(mode_variable_t v, const screen_mode_t *screen);
 
 #endif

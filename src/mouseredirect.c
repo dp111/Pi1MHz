@@ -306,6 +306,9 @@ static void mouse_pointer_walk(bool restore)
     const pixel_t  halo = screen->get_colour(screen, 0);
     const int      w    = (int)screen->width;
     const int      h    = (int)screen->height;
+    /* on the screen the CRTC shows, whichever one VDU draws into (a Master
+       shadow screen: fb_shadow_select) */
+    unsigned char *draw_buf = fb_use_display();
 
     for (int row = 0; row < PTRMODEHEIGHT; row++)
     {
@@ -330,6 +333,7 @@ static void mouse_pointer_walk(bool restore)
             }
         }
     }
+    fb_use_draw(draw_buf);
 }
 
 static void mouse_pointer_erase(void)

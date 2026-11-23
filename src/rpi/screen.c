@@ -376,6 +376,7 @@ typedef struct {
     uint32_t src_size;
     uint32_t palette;
     uint32_t scale;          /* destination w/h; not written after creation */
+    uint32_t y_ptr;          /* an RGB plane's buffer (screen_set_RGB_buffer) */
 } plane_shadow_t;
 
 static plane_shadow_t plane_shadow[MAX_PLANES];
@@ -392,6 +393,7 @@ static plane_shadow_t plane_shadow[MAX_PLANES];
 #define PL_DIRTY_POS      (1u<<1)
 #define PL_DIRTY_SRC_SIZE (1u<<2)
 #define PL_DIRTY_PALETTE  (1u<<3)
+#define PL_DIRTY_Y_PTR    (1u<<4)
 
 static volatile uint32_t plane_dirty[MAX_PLANES];
 static volatile bool     plane_defer;      /* end-of-frame IRQ is running */
@@ -405,6 +407,7 @@ static void plane_write_fields( uint32_t planeno, uint32_t mask )
     if (mask & PL_DIRTY_POS)      rgb->pos      = s->pos;
     if (mask & PL_DIRTY_SRC_SIZE) rgb->src_size = s->src_size;
     if (mask & PL_DIRTY_PALETTE)  rgb->palette  = s->palette;
+    if (mask & PL_DIRTY_Y_PTR)    rgb->y_ptr    = s->y_ptr;
 }
 
 /* Record which shadow words changed; commit now, or at the next blanking. */
@@ -1114,7 +1117,7 @@ void screen_create_YUV420_plane( uint32_t planeno, uint32_t width, uint32_t heig
         uint32_t ssz  = ((nh) << 16) + nw;
         /* Shadow first: the alignment resolves against the plane's size. */
         plane_shadow[planeno] = (plane_shadow_t){ ctrl, startpos, ssz, 0,
-                                                  (nsh << 16) + scaled_width };
+                                                  (nsh << 16) + scaled_width, 0 };
         video_planeno   = planeno;
         video_base_pos  = startpos;
         video_base_hoff = horizontal_offset;
@@ -1245,7 +1248,7 @@ void screen_create_RGB_plane( uint32_t planeno, uint32_t width, uint32_t height,
             rgb->pitch = width;
             rgb->palette = pal;
             plane_shadow[planeno] = (plane_shadow_t){ ctrl, pos, ssz, pal,
-                                       (scaled_height << 16) + scaled_width };
+                                       (scaled_height << 16) + scaled_width, buffer };
             rgb->LBM = screen_lbm_base(planeno);
             rgb->hpf0 = vc4_ppf(width, scaled_width, startpos & 0xFFF, 0 );
             rgb->vpf0 = vc4_ppf(height, scaled_height, startpos >>12, 0 );
@@ -1303,7 +1306,7 @@ void screen_create_RGB_plane( uint32_t planeno, uint32_t width, uint32_t height,
             rgb->scale = (scaled_height << 16) + scaled_width;
             rgb->src_size = ssz;
             plane_shadow[planeno] = (plane_shadow_t){ ctrl, startpos, ssz, 0,
-                                       (scaled_height << 16) + scaled_width };
+                                       (scaled_height << 16) + scaled_width, buffer };
             //rgb->src_context = 0;
             rgb->y_ptr = buffer;
 
@@ -1484,6 +1487,20 @@ void screen_plane_enable( uint32_t planeno , bool enable )
     LOG_DEBUG("pfkph0 %"PRIx32"\n", rgb->pfkph0);
     LOG_DEBUG("pfkpv0 %"PRIx32"\n", rgb->pfkpv0);
 #endif
+}
+
+/* Point an RGB plane made by screen_create_RGB_plane at another buffer of
+   the same geometry (the Master's shadow screen: the HVS shows the display
+   buffer while VDU draws into the other).  Deferred to the end of frame like
+   every other plane change, so it never lands mid-frame (see plane_mark). */
+void screen_set_RGB_buffer( uint32_t planeno, uint32_t buffer )
+{
+    if (planeno >= MAX_PLANES)
+        return;
+    unsigned int cpsr = _disable_interrupts_cspr();
+    plane_shadow[planeno].y_ptr = buffer | 0x80000000u;   /* as screen_create_RGB_plane */
+    _restore_cpsr(cpsr);
+    plane_mark(planeno, PL_DIRTY_Y_PTR);
 }
 
 /* VP5 *VOHIGHLIGHT (AIV User Guide p.33): the player's picture is dimmed
@@ -1675,7 +1692,8 @@ static bool dim_strip_place(uint32_t planeno, uint32_t x, uint32_t y,
     uint32_t pal = GPU_BUS_ALIAS_DIRECT
                  | ((((screen_highlight ? 6u : 2u))*0x400u) + PALETTE_BASE);
     plane_shadow[planeno] = (plane_shadow_t){ ctrl, pos, ssz, pal,
-                                              (h << 16) + w };
+                                              (h << 16) + w,
+                                              (uint32_t)(uintptr_t)dim_strip_src | 0x80000000u };
     rgb->y_ptr = (uint32_t)(uintptr_t)dim_strip_src | 0x80000000u;
     rgb->pitch = DIM_STRIP_SRC;
     rgb->palette = pal;

@@ -32,6 +32,15 @@ uint32_t screen_allocate_buffer(uint32_t buffer_size, uint32_t *handle)
 
 void screen_release_buffer(uint32_t handle) { (void)handle; }
 
+// The buffer the plane shows, as the Master's shadow screen points it
+// (screen_set_RGB_buffer): what a test reads as "on the screen"
+uint32_t stub_display_buffer;
+void screen_set_RGB_buffer(uint32_t planeno, uint32_t buffer)
+{
+   (void)planeno;
+   stub_display_buffer = buffer;
+}
+
 void screen_create_RGB_plane(uint32_t planeno, uint32_t width, uint32_t height,
                              float par, uint32_t colour_depth, uint32_t buffer)
 {

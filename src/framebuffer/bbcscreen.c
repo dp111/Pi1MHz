@@ -1,4 +1,5 @@
 /* bbcscreen.c - BBC screen memory bytes <-> the overlay's pixels (bbcscreen.h). */
+#include <string.h>
 #include "bbcscreen.h"
 
 /* Per MODE: bytes in a character row, screen size, pixels per byte (8, 4 or
@@ -117,4 +118,69 @@ uint32_t bbc_screen_encode(const uint8_t *buf, uint32_t pitch, const bbc_screen_
       done++;
    }
    return done;
+}
+
+uint16_t bbc_screen_size(int mode)
+{
+   return layout[mode].size;
+}
+
+uint16_t bbc_screen_row_bytes(int mode)
+{
+   return layout[mode].row_bytes;
+}
+
+uint16_t bbc_screen_tail_size(int mode)
+{
+   const bbc_mode_layout_t *l = &layout[mode];
+   return (uint16_t)(l->size - l->rows * l->row_bytes);
+}
+
+/* delta as an offset in [0, size) */
+static uint32_t ring_offset(const bbc_mode_layout_t *l, int32_t delta)
+{
+   int32_t d = delta % (int32_t)l->size;
+   return (uint32_t)(d < 0 ? d + (int32_t)l->size : d);
+}
+
+/* Both work relative to the start: the picture's top left is taken to be at
+   the base, so offset o from the start is address base + o. */
+void bbc_screen_move_start(uint8_t *buf, uint32_t pitch, int mode, int32_t delta, uint8_t *tail)
+{
+   if (!bbc_screen_supported(mode))
+      return;
+   const bbc_mode_layout_t *l = &layout[mode];
+   const uint16_t base = bbc_screen_base(mode);
+   const uint32_t pic = (uint32_t)l->rows * l->row_bytes;
+   const uint32_t tn = l->size - pic;
+   const uint32_t d = ring_offset(l, delta);
+   static uint8_t ring[0x5000];
+   bbc_screen_geom_t g = { (uint8_t)mode, base };
+   bbc_screen_encode(buf, pitch, &g, base, ring, l->size);
+   memcpy(ring + pic, tail, tn);
+   g.start = (uint16_t)(base + d);
+   bbc_screen_decode(buf, pitch, &g, base, ring, l->size);
+   for (uint32_t i = 0; i < tn; i++)
+      tail[i] = ring[(d + pic + i) % l->size];
+}
+
+void bbc_screen_move_tail(const uint8_t *buf, uint32_t pitch, int mode, int32_t delta, uint8_t *tail)
+{
+   if (!bbc_screen_supported(mode))
+      return;
+   const bbc_mode_layout_t *l = &layout[mode];
+   const uint16_t base = bbc_screen_base(mode);
+   const uint32_t pic = (uint32_t)l->rows * l->row_bytes;
+   const uint32_t tn = l->size - pic;
+   const uint32_t d = ring_offset(l, delta);
+   const bbc_screen_geom_t g = { (uint8_t)mode, base };
+   uint8_t moved[BBC_SCREEN_TAIL_MAX];
+   for (uint32_t i = 0; i < tn; i++) {
+      uint32_t o = (d + pic + i) % l->size;
+      if (o < pic)
+         bbc_screen_encode(buf, pitch, &g, (uint16_t)(base + o), &moved[i], 1);
+      else
+         moved[i] = tail[o - pic];
+   }
+   memcpy(tail, moved, tn);
 }
