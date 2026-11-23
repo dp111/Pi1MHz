@@ -222,8 +222,11 @@ static bool m5000_render(void);
 /* Frames per DMA block, and so the latency: the synth renders each block
    from the sink's interrupt as the DMA starts on the other one, so a
    register write reaches the output one to two blocks later
-   (64 frames: 1.4-2.7 ms at 46875 Hz). */
-#define M5000_BLOCK_FRAMES 64u
+   (16 frames: 0.34-0.68 ms at 46875 Hz).  Each block costs ~1000 cycles
+   over its frames' own (MEASURED on a 3B+, 0bf73be9), so 16 rather than
+   64 costs ~0.2% of the CPU.  The DMA's runway is one block, 341 us: an
+   IRQ-masked stretch longer than that underruns. */
+#define M5000_BLOCK_FRAMES 16u
 
 static audio_producer_t m5000_producer = {
    .rate = M5000_SAMPLE_RATE,

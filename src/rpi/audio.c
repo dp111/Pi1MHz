@@ -62,7 +62,7 @@ typedef struct {
 
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb pwm_cb[2];
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb hdmi_cb[2];
-/* The PWM runs at PWM_OSR times the producer's rate (see pwm_emit): its
+/* The PWM runs at PWM_OSR times the producer's rate (see pwm_emit_stereo): its
    buffers hold PWM_OSR word pairs per frame.  Block sizes, latency and
    every count a producer sees stay in producer frames. */
 #define PWM_OSR_SHIFT  2u
@@ -221,7 +221,7 @@ void audio_stop_dma(void)
 
 /* The PWM clock is PLLD / PWM_CLK_DIV (no fraction) = 71.4 MHz, and the
    PWM runs at PWM_OSR = 4 times the producer's rate, each sample linearly
-   interpolated from the last (pwm_emit) and noise-shaped by a fourth-order
+   interpolated from the last (pwm_emit_stereo/_mono) and noise-shaped by a fourth-order
    FIR (pwm_quant).  A 1 kHz M5000 tone at gain 10 on a 3B+ jack, A-weighted
    THD+N for a loud / mid / quiet note (MEASURED 2026-11; the real Music
    5000: 0.56 / 1.43 / 58 %):
@@ -301,55 +301,100 @@ static void pwm_start(uint32_t samplerate, uint32_t frames)
                               BCM2835_PWM0_USEFIFO | BCM2835_PWM0_ENABLE | BCM2735_PWMx_CLRF ;
 }
 
-/* Shaper state of one PWM channel: the last four errors (Q14 counts) and
-   the last sample in, where the next interpolation starts. */
-typedef struct { int32_t e1, e2, e3, e4; int32_t prev; } pwm_shaper_t;
+/* Shaper state of one PWM channel: the last four errors (Q14 counts) as
+   int16 pairs - e01 holds the newest in its low half and the one before in
+   its high half, e23 the two before those - and the last sample in, where
+   the next interpolation starts.  |error| <= 2^13 and every tap fits int16,
+   so the 4-tap sum is two dual 16x16 multiply-accumulates (ARMv6 SMLAD/
+   SMUAD, the ARM1176 included) on half the registers: with both channels'
+   state in registers at once the stereo loop no longer spills. */
+typedef struct { uint32_t e01, e23; int32_t prev; } pwm_shaper_t;
+
+#define PWM_PACK16(lo, hi) (((uint32_t)(uint16_t)(lo)) | ((uint32_t)(uint16_t)(hi) << 16))
+
+#if defined(__ARM_FEATURE_SIMD32)
+#include <arm_acle.h>
+#define pwm_smuad(a, b)    __smuad((int16x2_t)(a), (int16x2_t)(b))
+#define pwm_smlad(a, b, c) __smlad((int16x2_t)(a), (int16x2_t)(b), (c))
+#else   /* host tests: the same sums */
+static inline int32_t pwm_smuad(uint32_t a, uint32_t b)
+{
+   return (int16_t)a * (int16_t)b + (int16_t)(a >> 16) * (int16_t)(b >> 16);
+}
+static inline int32_t pwm_smlad(uint32_t a, uint32_t b, int32_t c)
+{
+   return c + pwm_smuad(a, b);
+}
+#endif
 
 /* One value, scaled to 16.16 PWM counts, to a count: FIR error feedback,
-   Q12 taps on a Q14 error, rounding.  |error| <= 2^13 and the taps sum to
-   under 8.0 in magnitude, so the sum fits int32 with room.  The error is
-   bounded whatever the input, so the loop cannot run away; a clip resets
-   it all the same. */
-static inline uint32_t pwm_quant(int32_t v, int32_t range, pwm_shaper_t *st)
+   Q12 taps on a Q14 error, rounding.  The taps sum to under 8.0 in
+   magnitude, so the sum fits int32 with room.  The error is bounded
+   whatever the input, so the loop cannot run away; a clip resets it all
+   the same.  e01 and e23 point at the caller's locals (pwm_emit_*). */
+static inline __attribute__((always_inline))
+uint32_t pwm_quant(int32_t v, int32_t range, uint32_t *e01, uint32_t *e23)
 {
-   v += (pwm_taps[0] * st->e1 + pwm_taps[1] * st->e2 +
-         pwm_taps[2] * st->e3 + pwm_taps[3] * st->e4) >> 10;
+   const uint32_t t01 = PWM_PACK16(pwm_taps[0], pwm_taps[1]);
+   const uint32_t t23 = PWM_PACK16(pwm_taps[2], pwm_taps[3]);
+   v += pwm_smlad(*e01, t01, pwm_smuad(*e23, t23)) >> 10;
    int32_t out = (v + 0x8000) >> 16;
-   st->e4 = st->e3;
-   st->e3 = st->e2;
-   st->e2 = st->e1;
-   st->e1 = (v - (out << 16)) >> 2;
-   if (out < 0)          { out = 0;     st->e1 = st->e2 = st->e3 = st->e4 = 0; }
-   else if (out > range) { out = range; st->e1 = st->e2 = st->e3 = st->e4 = 0; }
+   int32_t err = (v - (out << 16)) >> 2;        /* |err| <= 2^13 */
+   *e23 = (*e01 >> 16) | (*e23 << 16);
+   *e01 = PWM_PACK16(err, *e01);
+   if (out < 0)          { out = 0;     *e01 = *e23 = 0; }
+   else if (out > range) { out = range; *e01 = *e23 = 0; }
    return (uint32_t)out;
 }
 
-/* One producer sample [-32768..32767] into PWM_OSR PWM words at dst,
-   dst + 2, ... (one channel of the word pairs), on [0..audio_range]
-   centred at mid-rail; mirror also writes each to the word after (the
-   pin's mono feed in both slots).  The words step linearly from the
-   previous sample to this one, ending on it; the shaper runs on every
-   word.  The shaper state is read into a local once: dst is a uint32_t
-   store, which the compiler must otherwise assume can alias it, and
-   reload it on every word. */
-static void pwm_emit(int32_t sample, pwm_shaper_t *state, uint32_t *dst, bool mirror)
-{
-   pwm_shaper_t st = *state;
-   const int32_t range = (int32_t)audio_range;
-   const int32_t to = sample * range + (range << 15);
-   int32_t v = st.prev * range + (range << 15);
-   const int32_t step = ((sample - st.prev) * range) >> PWM_OSR_SHIFT;
+/* The pack loops below write PWM_OSR word pairs per frame on [0..range]
+   centred at mid-rail.  The words step linearly from the previous sample to
+   this one, ending exactly on it, and the shaper runs on every word.  The
+   shaper state lives in locals for the frame: dst is a uint32_t store,
+   which may alias the state, and would otherwise force a reload on every
+   word. */
 
-   st.prev = sample;
-   for (uint32_t k = 1u; k <= PWM_OSR; k++) {
-      v = (k == PWM_OSR) ? to : v + step;      /* exact on the sample */
-      uint32_t out = pwm_quant(v, range, &st);
-      dst[0] = out;
-      if (mirror)
-         dst[1] = out;
+/* The stereo jack: L and R into the two slots of each pair, the two
+   channels' independent shaper chains interleaved. */
+static void pwm_emit_stereo(int32_t l, int32_t r, pwm_shaper_t *sl, pwm_shaper_t *sr,
+                            uint32_t *dst)
+{
+   const int32_t range = (int32_t)audio_range;
+   const int32_t mid = range << 15;
+   uint32_t l01 = sl->e01, l23 = sl->e23, r01 = sr->e01, r23 = sr->e23;
+   int32_t vl = sl->prev * range + mid, vr = sr->prev * range + mid;
+   const int32_t stepl = ((l - sl->prev) * range) >> PWM_OSR_SHIFT;
+   const int32_t stepr = ((r - sr->prev) * range) >> PWM_OSR_SHIFT;
+#pragma GCC unroll 4
+   for (uint32_t k = 1u; k < PWM_OSR; k++) {
+      vl += stepl;
+      vr += stepr;
+      dst[0] = pwm_quant(vl, range, &l01, &l23);
+      dst[1] = pwm_quant(vr, range, &r01, &r23);
       dst += 2;
    }
-   *state = st;
+   dst[0] = pwm_quant(l * range + mid, range, &l01, &l23);    /* exact on the sample */
+   dst[1] = pwm_quant(r * range + mid, range, &r01, &r23);
+   sl->e01 = l01; sl->e23 = l23; sl->prev = l;
+   sr->e01 = r01; sr->e23 = r23; sr->prev = r;
+}
+
+/* The Beeb pin's mono feed: one channel, each word in both slots. */
+static void pwm_emit_mono(int32_t sample, pwm_shaper_t *st, uint32_t *dst)
+{
+   const int32_t range = (int32_t)audio_range;
+   const int32_t mid = range << 15;
+   uint32_t e01 = st->e01, e23 = st->e23;
+   int32_t v = st->prev * range + mid;
+   const int32_t step = ((sample - st->prev) * range) >> PWM_OSR_SHIFT;
+#pragma GCC unroll 4
+   for (uint32_t k = 1u; k < PWM_OSR; k++) {
+      v += step;
+      dst[0] = dst[1] = pwm_quant(v, range, &e01, &e23);
+      dst += 2;
+   }
+   dst[0] = dst[1] = pwm_quant(sample * range + mid, range, &e01, &e23);
+   st->e01 = e01; st->e23 = e23; st->prev = sample;
 }
 
 void rpi_audio_mute_beeb(bool mute)
@@ -387,7 +432,7 @@ static uint32_t ring_wr, ring_rd;             /* monotonic frame counts */
 static const audio_producer_t *owner;
 static bool owner_mono;
 static bool mute_l, mute_r;
-static pwm_shaper_t err_l, err_r;            /* pwm_emit shaper state */
+static pwm_shaper_t err_l, err_r;            /* pwm_emit_* shaper state */
 static uint32_t hdmi_rate;
 
 /* Which sink: PWM to the Beeb pin (default) or HDMI, driven directly
@@ -608,20 +653,19 @@ static inline uint32_t *pack_frame(const dma_sink_t *s, int32_t l, int32_t r, ui
    /* the PWM: PWM_OSR word pairs per frame */
    if (beeb_muted) {
       /* pin hi-Z: L/R separately, stereo on a Pi 3B+ jack */
-      pwm_emit(l, &err_l, dst, false);
-      pwm_emit(r, &err_r, dst + 1, false);
+      pwm_emit_stereo(l, r, &err_l, &err_r, dst);
    } else if (owner_mono || one_track) {
       /* a mono producer (BeebSID), or one track copied to both slots
          above: the same full-scale sample in both, the pin takes it
          as-is, no summing */
-      pwm_emit(l, &err_l, dst, true);
+      pwm_emit_mono(l, &err_l, dst);
    } else {
       /* the Beeb pin (PWM1) is mono: it gets L+R, unhalved and saturated,
          as the Music 5000 has always summed (summed before the
          interpolator, so it interpolates the pin's own signal) */
       int32_t sum = l + r;
       if (sum > 32767) sum = 32767; else if (sum < -32768) sum = -32768;
-      pwm_emit(sum, &err_l, dst, true);
+      pwm_emit_mono(sum, &err_l, dst);
    }
    return dst + 2u * PWM_OSR;
 }
