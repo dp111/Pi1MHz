@@ -664,9 +664,11 @@ ORG &FD00
 ; so run it again after one, as before.
 {
 ORG &FD00
-  JMP start                 ; &FD00
-  JMP start                 ; &FD03, as helper 24's second entry
+  CLC : BCC start           ; &FD00: run by hand
+  SEC : BCS start           ; &FD03: the VFS ROM's, in its reset service call,
+                            ; before BASIC is entered (so no BASIC to check)
 .start
+  ROR atreset               ; bit 7: the reset entry
   LDA #0 : LDX #1 : JSR OSBYTE
   CPX #3                    ; a Master (MEASURED: 3) or later
   BCS master
@@ -683,10 +685,14 @@ ORG &FD00
   BNE notin
   DEY
   BPL sigloop
-  LDX &20B                  ; the state again, and the screen copy
-  LDA #26 : LDY #LO(sh26_again-1)
+  LDA #27 : LDY #LO(sh27_again-1)   ; in already: page 27, then 26
   JMP &FDF7
 .notin
+  LDA #27 : LDY #LO(sh27_below-1)   ; the hooks' page below OSHWM already? (page 27)
+  JMP &FDF7
+.*sh2_take                  ; no: take a page
+  BIT atreset               ; at a reset: BASIC comes in after, at the new PAGE
+  BMI raise
   LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
   TXA                       ; a Tube: the language is not in this memory
   BNE raise
@@ -755,6 +761,7 @@ ORG &FD00
 .sigtext  EQUS "PiS"
 .tpage    EQUB 0
 .movepage EQUB 0
+.atreset  EQUB 0
 
   PAGESWITCHORG
   PAGESWITCH
@@ -1665,10 +1672,42 @@ ORG &FD00
 }
 
 ; Page 27 (not a helper: run by itself it returns)
-; helper 2's messages, for page 2
+; helper 2's messages, for page 2; and its way back in when the hooks are in
+; already
 {
 ORG &FD00
     PAGERTS
+.*sh27_below               ; a soft BREAK keeps OSHWM but puts the vectors
+    LDA #131 : JSR OSBYTE   ; back (MEASURED, Master): the page below OSHWM is
+    DEY                     ; then still the hooks' (their signature at +5).
+    STY sig27+2             ; Take it again - no raise, BASIC untouched -
+    LDX #2                  ; rather than climbing a page and copying the
+.sig27loop                  ; hooks over the program there
+.sig27
+    LDA &FF00+SH_IMG_OFF,X
+    CMP sig27text,X
+    BNE take
+    DEX
+    BPL sig27loop
+    TYA : TAX               ; X = that page: page 25 copies the hooks in again
+    LDA #25 : LDY #LO(sh25_copy-1)
+    JMP &FDF7
+.take
+    LDA #2 : LDY #LO(sh2_take-1)
+    JMP &FDF7
+.sig27text EQUS "PiS"
+.*sh27_again
+    LDA #131 : JSR OSBYTE   ; Y = OSHWM's page: still above the hooks'?  (A
+    CPY &20B                ; BREAK puts OSHWM back; were the vectors left,
+    BEQ rehwm               ; BASIC would land on the hooks)
+    BCS hwmok
+.rehwm
+    LDX &20B : INX
+    LDA #180 : LDY #0 : JSR OSBYTE
+.hwmok
+    LDX &20B                ; the state again, and the screen copy
+    LDA #26 : LDY #LO(sh26_again-1)
+    JMP &FDF7
 .*sh27_say                  ; X = the message
     LDA sh27_msgs,X
     BEQ said
