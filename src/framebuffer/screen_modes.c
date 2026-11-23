@@ -1463,6 +1463,43 @@ bool fb_screen_put(screen_mode_t *screen, int which, uint16_t addr, uint8_t byte
    return true;
 }
 
+/* A MODE that changes the layout: on the Beeb the MOS clears only the screen
+   it will draw into, and the other keeps its bytes, read now the new mode's
+   way (MEASURED: src/tests/bbcscreen h2).  The Pi re-makes both buffers for a
+   new layout, so it reads both out first and puts the other one back after.
+   fb_kept[n] is screen n's memory from fb_kept_from[n] (&8000: nothing). */
+static uint8_t fb_kept[2][0x5000];
+static uint16_t fb_kept_from[2] = { 0x8000u, 0x8000u };
+
+void fb_screens_keep(screen_mode_t *screen)
+{
+   fb_kept_from[0] = fb_kept_from[1] = 0x8000u;
+   if (screen == NULL || !shadow_capable(screen))
+      return;
+   const uint16_t base = bbc_screen_base(screen->mode_num);
+   for (int n = 0; n < 2; n++) {
+      if (fb_screen_buffer(screen, n, false) == NULL)
+         continue;
+      for (uint32_t a = base; a < 0x8000u; a++)
+         fb_screen_get(screen, n, (uint16_t)a, &fb_kept[n][a - 0x3000u]);
+      fb_kept_from[n] = base;
+   }
+}
+
+void fb_screens_restore(screen_mode_t *screen)
+{
+   const unsigned other = fb_draw ^ 1u;
+   const uint16_t from = fb_kept_from[other];
+   fb_kept_from[0] = fb_kept_from[1] = 0x8000u;
+   if (from >= 0x8000u || !shadow_capable(screen))
+      return;
+   uint16_t base = bbc_screen_base(screen->mode_num);
+   if (base < from)
+      base = from;                 /* below what was kept: the Pi never had it */
+   for (uint32_t a = base; a < 0x8000u; a++)
+      fb_screen_put(screen, (int)other, (uint16_t)a, fb_kept[other][a - 0x3000u]);
+}
+
 uint32_t fb_get_display_address(void) {
 //cppcheck-suppress CastAddressToIntegerAtReturn
    return (uint32_t) fb_buf[fb_disp];

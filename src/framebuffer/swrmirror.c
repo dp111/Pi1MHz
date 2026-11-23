@@ -106,10 +106,11 @@ static void lost(void)
 // *SR commands
 // ==========================================================================
 
-/* MOS 3.20's names; an abbreviation (letters then '.') must be the start of
-   exactly one, or the Pi cannot tell which ran.  Names are matched without
-   regard to case (MEASURED). */
-enum { SR_DATA, SR_LOAD, SR_READ, SR_ROM, SR_SAVE, SR_WRITE, SR_NONE };
+/* MOS 3.20's names; an abbreviation (letters then '.') that starts two of
+   them is one the Pi cannot tell (SR_LOST); a name that is none of them is
+   another ROM's command (SR_OTHER).  Names are matched without regard to
+   case (MEASURED). */
+enum { SR_DATA, SR_LOAD, SR_READ, SR_ROM, SR_SAVE, SR_WRITE, SR_NONE, SR_OTHER = SR_NONE, SR_LOST };
 static const char *const sr_names[] = { "SRDATA", "SRLOAD", "SRREAD", "SRROM", "SRSAVE", "SRWRITE" };
 
 static int upper(int c)
@@ -124,7 +125,7 @@ static int sr_command(const uint8_t **pp, const uint8_t *end)
    size_t n = 0;
    while (p < end && upper(*p) >= 'A' && upper(*p) <= 'Z') {
       if (n == sizeof word)
-         return SR_NONE;
+         return SR_OTHER;
       word[n++] = (char)upper(*p++);
    }
    bool abbrev = p < end && *p == '.';
@@ -136,7 +137,7 @@ static int sr_command(const uint8_t **pp, const uint8_t *end)
       if (abbrev ? (n <= len && memcmp(word, sr_names[i], n) == 0)
                  : (n == len && memcmp(word, sr_names[i], n) == 0)) {
          if (found != SR_NONE)
-            return SR_NONE;                /* two match: which ran is unknown */
+            return SR_LOST;                /* two match: which ran is unknown */
          found = i;
       }
    }
@@ -194,6 +195,8 @@ void swr_mirror_cli(screen_mode_t *screen, const uint8_t *text, size_t len, uint
    case SR_READ:
    case SR_WRITE:
       break;
+   case SR_OTHER:
+      return;                               /* another ROM's command */
    default:
       lost();
       return;

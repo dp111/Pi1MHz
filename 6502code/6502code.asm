@@ -7,6 +7,7 @@ discaccess =newoswrch+6
 OSBYTE = &FFF4
 OSWRCH = &FFEE
 OSNEWL = &FFE7
+OSASCI = &FFE3
 
 OSRDCH = &FFE0
 OSWORD = &FFF1
@@ -652,150 +653,111 @@ ORG &FD00
 }
 
 ; Page 2
-; oswrch redirector
+; the screen redirector, with the Master's shadow screens
+; (docs/dev/shadow-screen-plan.md).  On a Master it takes a page at OSHWM
+; for the hooks in shadowhooks.asm (BYTEV, WORDV, CLIV), raising OSHWM and,
+; when BASIC is the language with no program, BASIC's PAGE with it; then it
+; tells the Pi the shadow state and runs the redirector (helper 24's code).
+; With a program in memory it refuses: run it first (from !BOOT), or use
+; helper 24.  On a BBC B or B+ it is helper 24.  Pages 25 and 26 carry on.
+; BREAK puts CLIV, BYTEV, WORDV and WRCHV back (MEASURED, Beebium Master),
+; so run it again after one, as before.
 {
 ORG &FD00
-  JMP setupredirectorwithmessage ; default entry point for message redirector
+  JMP start                 ; &FD00
+  JMP start                 ; &FD03, as helper 24's second entry
+.start
+  LDA #0 : LDX #1 : JSR OSBYTE
+  CPX #3                    ; a Master (MEASURED: 3) or later
+  BCS master
+  LDA #24 : LDY #2          ; B, B+: helper 24 at &FD03
+  JMP &FDF7
+.master
+  LDA #0 : STA movepage     ; (a page's bytes can outlive a run)
+  LDA &20B : STA sig+2      ; in already: BYTEV's page holds the hooks
+  LDY #2
+.sigloop
+.sig
+  LDA &FF00+SH_IMG_OFF,Y
+  CMP sigtext,Y
+  BNE notin
+  DEY
+  BPL sigloop
+  LDX &20B                  ; the state again, and the screen copy
+  LDA #26 : LDY #LO(sh26_again-1)
+  JMP &FDF7
+.notin
+  LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
+  TXA                       ; a Tube: the language is not in this memory
+  BNE raise
+  LDA #252 : LDX #0 : LDY #&FF : JSR OSBYTE
+  STX lang+1
+  LDA #187 : LDX #0 : LDY #&FF : JSR OSBYTE
+.lang
+  CPX #0                    ; BASIC is the language?
+  BEQ basic
+  LDX #sh27_msg_lang-sh27_msgs
+  JMP refuse
+.basic
+  LDA #131 : JSR OSBYTE     ; Y = OSHWM's page
+  CPY &18                   ; BASIC's PAGE
+  BEQ atpage
+  BCC raise                 ; PAGE above it: BASIC is not in that page
+  LDX #sh27_msg_prog-sh27_msgs        ; below it: not a BASIC this can follow
+  JMP refuse
+.atpage
+  STY prog+2
+.prog
+  LDA &FF01                 ; the first line's number, or &FF: no program
+  BPL program
+  LDA #1 : STA movepage
+  BNE raise                 ; always
+.program
+  LDX #sh27_msg_prog-sh27_msgs
+  JMP refuse
+.raise
+  LDA #131 : JSR OSBYTE     ; Y = OSHWM's page: the hooks' page
+  STY tpage
+  INY
+  TYA : TAX
+  LDA #180 : LDY #0 : JSR OSBYTE   ; OSHWM a page up (MEASURED, S4)
+  LDA movepage
+  BEQ copy
+  ; BASIC's PAGE up with it, and NEW there: the program is empty, so this
+  ; is what NEW leaves (MEASURED, Beebium BASIC IV): &0D &FF at PAGE, TOP =
+  ; LOMEM = VARTOP = PAGE+2, the variable and FN chains at &480-&4FF clear
+  LDX tpage : INX
+  STX &18
+  STX newp+2 : STX newp2+2
+  LDA #13
+.newp
+  STA &FF00
+  LDA #&FF
+.newp2
+  STA &FF01
+  LDA #2
+  STA &00 : STA &02 : STA &12
+  STX &01 : STX &03 : STX &13
+  LDA #0 : LDX #&7F
+.clrvars
+  STA &480,X
+  DEX
+  BPL clrvars
+.copy
+  LDX tpage                 ; page 25 copies the hooks there
+  LDA #25 : LDY #LO(sh25_copy-1)
+  JMP &FDF7
 
-  JSR setupredirector       ; &FD03 Entry point for non message redirector and no mode change
-  JMP oswtchredirectexit
+.refuse                     ; X = the message, which page 27 prints
+  LDA #27 : LDY #LO(sh27_say-1)
+  JMP &FDF7
 
-.setupredirector
+.sigtext  EQUS "PiS"
+.tpage    EQUB 0
+.movepage EQUB 0
 
-  JSR hookremv
-
-  LDA &20F
-  CMP #(newoswrch DIV 256)
-  BNE redirectnextbyte
-  RTS
-
-.redirectnextbyte
-
-  STA newoswrch+4+1
-
-  LDA &20E
-  STA newoswrch+4
-
-  LDA #(newoswrch MOD 256)
-  STA &20E
-  LDA #(newoswrch DIV 256)
-  STA &20F
-
-    LDA #&A0 : LDX #&55 : JSR OSBYTE  :\ Read current MODE
-
-  ; Change mode on pi.
-    LDA #22: STA newoswrch :STX newoswrch
-
-  ; read cursor enabled state directly from hardware
-    LDA #10: STA &FE00: LDA &FE01 : PHA
-    LDA #32: STA &FE01 ; disable beeb cursor
-
-  ; now copy existing screen
-
-  ; read screen width
-    LDA #160: LDX #9 : JSR OSBYTE ; read screen width ; Y = width
-    INY
-    STY screenwidth+1 ; store screen width in variable
-  ; read current cursor position
-
-    LDA #134 : JSR OSBYTE ; get current cursor position X = HPOS, Y = VPOS
-    INX:INY
-    STX xcounter : STY ycounter
-
-; set cursor position to the top of screen
-
-    LDA #31 : JSR newoswrch+3 : LDA #0 : JSR newoswrch+3 : JSR newoswrch+3
-
-    ; disable Pi cursor
-    LDX #0 : JSR cursoronoff
-    JMP dofirstchar
-
-.screenwidth
-    LDA #0
-    STA xcounter
-.loopcopyscreen
-    LDA #9 : JSR newoswrch+3  ; advance cursor
-
-.dofirstchar
-    ; loop read screen characters
-    LDA #135 : JSR OSBYTE ; x = Char ; Y screen mode
-    STX newoswrch ; write char to new screen
-
-    DEC xcounter
-    BNE loopcopyscreen
-
-    DEC ycounter
-    BNE screenwidth
-
-    LDA #8 : STA newoswrch    ; the last read was the cell under the cursor: step the Pi back onto it
-
-    LDX #0
-  ;  LDA #10: STA &FE00 ; re-enable beeb cursor
-    PLA :; STA &FE01
-
-    CMP #32
-    BEQ restorecursoroff
-    LDX #1
-.restorecursoroff
-.cursoronoff                  ; X = 0 off, 1 on: VDU 23,1,X,0,0,0,0,0,0,0
-    LDA #23 : JSR newoswrch+3 ;STA newoswrch ; just the Pi cursor
-    LDA #1 : JSR newoswrch+3
-    TXA : LDY #8
-.cursoronoffloop
-    JSR newoswrch+3
-    LDA #0 : DEY
-    BNE cursoronoffloop
-
-    RTS
-
-.xcounter
-    EQUB 0
-.ycounter
-    EQUB 0
-
-; The copy cursor: the MOS moves it without WRCHV, so the Pi's stubs at
-; editcursor watch REMV (OSRDCH takes each key there and keeps calling it
-; while it waits) and INSV (a key going into the keyboard buffer arms the
-; REMV stub's report).  Each hooked like WRCHV: whatever the vector holds is
-; chained, unless it is the stub already or the stub has run since the reset
-; (a Master's BREAK can leave it in the chain behind a ROM's claim: hooked
-; again, its saved vector would lead back to itself).  The old vector goes
-; at +1/+2 of either stub (the Pi moves INSV's on to its JMP).  Not there
-; (Editcursor_addr off) = no hook.  SEI: both vectors are called from
-; interrupts.
-ec_live = editcursor+&27    ; +0 the INSV stub has run since the reset, +2 REMV
-.hookremv
-  LDA editcursor+3 : CMP #&8A : BNE hookremvdone ; the REMV stub's TXA
-  PHP : SEI
-  LDX #2                                         ; X = 2 REMV (&22C), 0 INSV (&22A)
-.hookloop
-  LDY ecstub,X                                   ; the stub's FRED offset
-  LDA &22B,X : CMP #&FC : BNE hooknow
-  TYA : CMP &22A,X : BEQ hooknext                ; the stub already
-.hooknow
-  LDA ec_live,X : BNE hooknext                   ; in the chain already, behind another claim
-  LDA &22A,X : STA &FC01,Y
-  LDA &22B,X : STA &FC02,Y
-  TYA : STA &22A,X
-  LDA #&FC : STA &22B,X
-.hooknext
-  DEX : DEX : BPL hookloop
-  PLP
-.hookremvdone
-  RTS
-.ecstub
-  EQUB (editcursor+&1A) MOD 256, 0, editcursor MOD 256
-
-.setupredirectorwithmessage
-  JSR setupredirector
-
-;  PRTSTRING " Screen Redirector enabled."
-;  JSR OSNEWL
-;  JSR OSNEWL
-   JMP  oswtchredirectexit
-.oswtchredirectexit
-  PAGERTS
-
+  PAGESWITCHORG
+  PAGESWITCH
   ENDBLOCK &200
 }
 
@@ -1415,7 +1377,8 @@ CLEAR RP_SCRATCH, RP_SCRATCH + &100
 ASSERT rp_fred - &FD00 = &CF             ; RP_FRED_IN_PAGE
 
 ; ---------------------------------------------------------------------------
-; Pages 24-30 : reserved for future helpers
+; Pages 24-26 : helper 24, the redirector without shadow screens, and pages
+; 25-27, which helper 2 runs on.  Pages 28-30 : reserved for future helpers
 ;
 ; Free slots, so a new helper can be added without moving the explorer's
 ; pages and rewriting every GOTOPAGE in it.  Each answers like any finished
@@ -1423,31 +1386,299 @@ ASSERT rp_fred - &FD00 = &CF             ; RP_FRED_IN_PAGE
 ; (The telnet auto-start ROM, telnetd.rom, is loaded like any other ROM: no helper.)
 ; ---------------------------------------------------------------------------
 
+; Page 24
+; the oswrch redirector without shadow screens: helper 2 before the Master's
+; shadow screens came in (2026-11), for anyone who does not want PAGE raised.
+; Helper 2 runs it on a BBC B or B+, and enters at &FD09 itself.
 {
-    ORG &FD00
-    PAGERTS
+ORG &FD00
+  ; three entries, told apart by A: &FD00 and &FD03 send the MODE, &FD09
+  ; (helper 2's, which has sent it) does not.  Each &2C is a BIT abs that
+  ; steps over the next entry's two bytes.
+  LDA #0 : EQUB &2C         ; &FD00
+  LDA #0 : EQUB &2C         ; &FD03
+  EQUB 0, 0 : EQUB &2C      ; (stepped over), then &2C over &FD09's LDA #1
+  ASSERT P% = &FD09
+  LDA #1                    ; &FD09
+  STA nomode
+  JSR setupredirector
+.oswtchredirectexit
+  PAGERTS
 
-    ENDBLOCK &1800
+.setupredirector
+
+  JSR hookremv
+
+  LDA &20F
+  CMP #(newoswrch DIV 256)
+  BNE redirectnextbyte
+  RTS
+
+.redirectnextbyte
+
+  STA newoswrch+4+1
+
+  LDA &20E
+  STA newoswrch+4
+
+  LDA #(newoswrch MOD 256)
+  STA &20E
+  LDA #(newoswrch DIV 256)
+  STA &20F
+
+    LDA #&A0 : LDX #&55 : JSR OSBYTE  :\ Read current MODE
+
+  ; Change mode on pi (unless helper 2 has)
+    LDA nomode : BNE modesent
+    LDA #22: STA newoswrch :STX newoswrch
+.modesent
+
+  ; read cursor enabled state directly from hardware
+    LDA #10: STA &FE00: LDA &FE01 : PHA
+    LDA #32: STA &FE01 ; disable beeb cursor
+
+  ; now copy existing screen
+
+  ; read screen width
+    LDA #160: LDX #9 : JSR OSBYTE ; read screen width ; Y = width
+    INY
+    STY screenwidth+1 ; store screen width in variable
+  ; read current cursor position
+
+    LDA #134 : JSR OSBYTE ; get current cursor position X = HPOS, Y = VPOS
+    INX:INY
+    STX xcounter : STY ycounter
+
+; set cursor position to the top of screen
+
+    LDA #30 : JSR newoswrch+3    ; VDU 30: the text window's top left, as VDU 31,0,0
+
+    ; disable Pi cursor
+    LDX #0 : JSR cursoronoff
+    JMP dofirstchar
+
+.screenwidth
+    LDA #0
+    STA xcounter
+.loopcopyscreen
+    LDA #9 : JSR newoswrch+3  ; advance cursor
+
+.dofirstchar
+    ; loop read screen characters
+    LDA #135 : JSR OSBYTE ; x = Char ; Y screen mode
+    STX newoswrch ; write char to new screen
+
+    DEC xcounter
+    BNE loopcopyscreen
+
+    DEC ycounter
+    BNE screenwidth
+
+    LDA #8 : STA newoswrch    ; the last read was the cell under the cursor: step the Pi back onto it
+
+    LDX #0
+  ;  LDA #10: STA &FE00 ; re-enable beeb cursor
+    PLA :; STA &FE01
+
+    CMP #32
+    BEQ restorecursoroff
+    LDX #1
+.restorecursoroff
+.cursoronoff                  ; X = 0 off, 1 on: VDU 23,1,X,0,0,0,0,0,0,0
+    LDA #23 : JSR newoswrch+3 ;STA newoswrch ; just the Pi cursor
+    LDA #1 : JSR newoswrch+3
+    TXA : LDY #8
+.cursoronoffloop
+    JSR newoswrch+3
+    LDA #0 : DEY
+    BNE cursoronoffloop
+
+    RTS
+
+.nomode
+    EQUB 0
+.xcounter
+    EQUB 0
+.ycounter
+    EQUB 0
+
+; The copy cursor: the MOS moves it without WRCHV, so the Pi's stubs at
+; editcursor watch REMV (OSRDCH takes each key there and keeps calling it
+; while it waits) and INSV (a key going into the keyboard buffer arms the
+; REMV stub's report).  Each hooked like WRCHV: whatever the vector holds is
+; chained, unless it is the stub already or the stub has run since the reset
+; (a Master's BREAK can leave it in the chain behind a ROM's claim: hooked
+; again, its saved vector would lead back to itself).  The old vector goes
+; at +1/+2 of either stub (the Pi moves INSV's on to its JMP).  Not there
+; (Editcursor_addr off) = no hook.  SEI: both vectors are called from
+; interrupts.
+ec_live = editcursor+&27    ; +0 the INSV stub has run since the reset, +2 REMV
+.hookremv
+  LDA editcursor+3 : CMP #&8A : BNE hookremvdone ; the REMV stub's TXA
+  PHP : SEI
+  LDX #2                                         ; X = 2 REMV (&22C), 0 INSV (&22A)
+.hookloop
+  LDY ecstub,X                                   ; the stub's FRED offset
+  LDA &22B,X : CMP #&FC : BNE hooknow
+  TYA : CMP &22A,X : BEQ hooknext                ; the stub already
+.hooknow
+  LDA ec_live,X : BNE hooknext                   ; in the chain already, behind another claim
+  LDA &22A,X : STA &FC01,Y
+  LDA &22B,X : STA &FC02,Y
+  TYA : STA &22A,X
+  LDA #&FC : STA &22B,X
+.hooknext
+  DEX : DEX : BPL hookloop
+  PLP
+.hookremvdone
+  RTS
+.ecstub
+  EQUB (editcursor+&1A) MOD 256, 0, editcursor MOD 256
+
+  ENDBLOCK &1800
 }
 
-{
-    ORG &FD00
+; Page 25 (not a helper: run by itself it returns)
+; helper 2's hooks, assembled here for this page; copied to the page helper 2
+; took at OSHWM, at the same offset, so only the high bytes of their operands
+; that name this page change (page 26)
+SHADOW_TEST = 0
+SH_IMG_OFF = 5
+ORG &FD00
     PAGERTS
-
+    ASSERT P% = &FD00+SH_IMG_OFF
+IMG_BASE = &FD00+SH_IMG_OFF
+INCLUDE "shadowhooks.asm"
+.sh25_copy                  ; X = the page
+    STX sh25_dst+2
+    LDY #0
+.sh25_loop
+    LDA sh_start,Y
+.sh25_dst
+    STA &FF00+SH_IMG_OFF,Y
+    INY
+    CPY #sh_end-sh_start
+    BNE sh25_loop
+    LDA #26 : LDY #LO(sh26_install-1)
+    JMP &FDF7
+    PAGESWITCHORG
+    PAGESWITCH
     ENDBLOCK &1900
-}
 
+; Page 26 (not a helper: run by itself it returns)
+; helper 2 again: the hooks' page relocated and the vectors hooked, then the
+; shadow state told to the Pi through the hooks themselves, the MODE, and the
+; redirector (helper 24 at &FD09)
 {
-    ORG &FD00
+ORG &FD00
     PAGERTS
+.*sh26_install              ; X = the hooks' page
+    STX tp
+    STX rd+2 : STX wr+2
+    LDY #SH_NRELOC-1
+.reloc
+    LDX table,Y
+.rd
+    LDA &FF00+SH_IMG_OFF,X
+    CMP #&FD                ; as assembled; anything else: the copy is not ours
+    BEQ relocok
+    JMP broken
+.relocok
+    LDA tp
+.wr
+    STA &FF00+SH_IMG_OFF,X
+    DEY
+    BPL reloc
+    LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
+    TXA : AND #&80          ; &80: a Tube (OSBYTE 234 gives &FF)
+    LDX tp : STX fl+2
+.fl
+    STA &FF00+SH_IMG_OFF+sh_flags-sh_start
+    LDA tp : STA ov+2 : STA ov2+2
+    PHP
+    SEI
+    LDY #4                  ; CLIV, BYTEV, WORDV
+.hook
+    LDX chain,Y             ; the old vector into the hook's JMP
+    LDA &208,Y
+.ov
+    STA &FF00,X
+    LDA &209,Y
+.ov2
+    STA &FF01,X
+    LDA entry,Y
+    STA &208,Y
+    LDA tp
+    STA &209,Y
+    DEY
+    DEY
+    BPL hook
+    PLP
+.*sh26_again                ; X = the hooks' page (from helper 2 when they are in)
+    LDA #114 : LDX #0 : JSR OSBYTE   ; the next MODE's shadow flag: these two
+    LDA #114 : JSR OSBYTE            ; calls put it back (it returns the old,
+                                     ; MEASURED), and the hook tells the Pi both
+    LDA &20F
+    CMP #&FC                ; the redirector in already: the Pi has the screen
+    BEQ state
+    LDA #&A0 : LDX #&55 : JSR OSBYTE ; X = the MODE
+    LDA &FE34 : AND #2      ; ACCCON E: VDU draws into the shadow screen
+    BEQ nosh
+    TXA : ORA #&80 : TAX
+.nosh
+    LDA #22 : STA newoswrch : STX newoswrch
+.state
+    LDA &FE34 : AND #2      ; OSBYTE 112 and 113 as they stand now (E, D):
+    LSR A : ADC #1 : TAX    ; 1 main, 2 shadow
+    LDA #112 : JSR OSBYTE
+    LDA &FE34 : AND #1
+    CLC : ADC #1 : TAX
+    LDA #113 : JSR OSBYTE
+    LDA &20F
+    CMP #&FC
+    BEQ done
+    LDA #24 : LDY #8        ; the redirector, helper 24 at &FD09
+    JMP &FDF7
+.done
+    PAGERTS
+.broken                     ; vectors untouched: nothing is hooked
+    LDX #sh27_msg_broken-sh27_msgs
+    LDA #27 : LDY #LO(sh27_say-1)
+    JMP &FDF7
 
+.tp      EQUB 0
+.table   SH_RELOC_TABLE
+.chain   EQUB SH_IMG_OFF+sh_chain_cli+1-sh_start, 0
+         EQUB SH_IMG_OFF+sh_chain_byte+1-sh_start, 0
+         EQUB SH_IMG_OFF+sh_chain_word+1-sh_start
+.entry   EQUB LO(SH_IMG_OFF+sh_cli-sh_start), 0
+         EQUB LO(SH_IMG_OFF+sh_byte-sh_start), 0
+         EQUB LO(SH_IMG_OFF+sh_word-sh_start)
+
+    PAGESWITCHORG
+    PAGESWITCH
     ENDBLOCK &1A00
 }
 
+; Page 27 (not a helper: run by itself it returns)
+; helper 2's messages, for pages 2 and 26
 {
-    ORG &FD00
+ORG &FD00
     PAGERTS
-
+.*sh27_say                  ; X = the message
+    LDA sh27_msgs,X
+    BEQ said
+    JSR OSASCI
+    INX
+    BNE sh27_say
+.said
+    PAGERTS
+.*sh27_msgs
+.*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
+.*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0
+.*sh27_msg_broken EQUS "Helper 2: the hooks did not copy, nothing hooked", 13, 0
+    PAGESWITCHORG
+    PAGESWITCH
     ENDBLOCK &1B00
 }
 

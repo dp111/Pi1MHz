@@ -188,6 +188,11 @@ uint16_t fb_screen_start(const screen_mode_t *screen);
    the shadow one). */
 bool fb_screen_get(screen_mode_t *screen, int which, uint16_t addr, uint8_t *byte);
 bool fb_screen_put(screen_mode_t *screen, int which, uint16_t addr, uint8_t byte);
+/* Around a MODE that re-makes the buffers: keep both screens' bytes (the old
+   mode), then put back the one the new mode does not draw into, as the Beeb
+   keeps it */
+void fb_screens_keep(screen_mode_t *screen);
+void fb_screens_restore(screen_mode_t *screen);
 /* VDU has cleared the text window: a full-screen one is a CLS (or a MODE),
    which on the Beeb clears all the screen memory and puts the CRTC start back
    to the base - the screen not drawn into moves back with it */

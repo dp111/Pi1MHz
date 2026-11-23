@@ -21,4 +21,4 @@ for v in "$HERE"/golden/*.vdu; do
    gzip -dc "$HERE/golden/$c.lynne.gz" > "$B/$c.lynne"
    cases="$cases $c"
 done
-"$B/t" "$B" $cases
+(cd "${DUMP_DIR:-$B}" && "$B/t" "$B" $cases)

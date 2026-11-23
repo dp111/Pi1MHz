@@ -4,8 +4,8 @@
       golden/<case>.beeb and .lynne (recorded from MOS 3.20 by
       tools/bbcscreen_golden.py), byte for byte, after hardware scrolls too
       (the case's CRTC start in <case>.start), and it must show the screen the
-      Beeb shows (ACCCON D, also in <case>.start).  The s* cases drive the
-      shadow screen with the helper's OSBYTE 112-114 reports.
+      Beeb shows (ACCCON D, also in <case>.start).  The s* and w* cases carry
+      helper 2's reports (6502code/shadowhooks.asm) as it sends them.
    2. decode then encode gives back every byte, for random contents and start
       addresses in every mode. */
 #include <stdio.h>
@@ -27,15 +27,6 @@ static unsigned load(const char *path, uint8_t *buf, unsigned max)
    unsigned n = (unsigned)fread(buf, 1, max, f);
    fclose(f);
    return n;
-}
-
-/* The Pi's VDU state report, as the helper's hooks send it */
-static void __attribute__((unused)) fx(uint8_t a, uint8_t x)
-{
-   const uint8_t c[] = { 23, 0, 0xFE, a, x, 0, 0, 0, 0, 0 };
-   for (unsigned i = 0; i < sizeof c; i++)
-      fb_writec((char)c[i]);
-   fb_process_vdu_queue();
 }
 
 static unsigned compare(const char *what, const uint8_t *got, const uint8_t *want, unsigned n, uint16_t base)
@@ -86,6 +77,11 @@ static void golden_case(const char *dir, const char *name)
    for (unsigned i = 0; i < n; i++)
       if (!fb_screen_get(s, 0, (uint16_t)(base + i), &got[i])) got[i] = 0;
    unsigned d = compare("main", got, want_main, n, base);
+   const char *dump = getenv("BBCSCREEN_DUMP");   /* a case's screens as the Pi has them, for a look */
+   if (dump != NULL && strcmp(dump, name) == 0) {
+      FILE *o = fopen("bbcscreen_main.bin", "wb");
+      if (o) { fwrite(got, 1, n, o); fclose(o); }
+   }
    for (unsigned i = 0; i < n2; i++)
       if (!fb_screen_get(s, 1, (uint16_t)(base + i), &got[i])) got[i] = 0;
    d += compare("shadow", got, want_shadow, n2, base);
@@ -136,8 +132,10 @@ static void mirror_unit(void)
    CLI("SRWRITE 3000 +10 8000 4");
    CLI("SRDATA 4");
    CLI("CAT");
+   CLI("SRSPECIAL 3000 +10 8000 4");
+   CLI("SRX. 1 2 3");
    CLI("SRREAD 3000 +10 8000 4");
-   CHECK(swr_mirror_stale() == 0, "*SRDATA and other commands change nothing (%u)", swr_mirror_stale());
+   CHECK(swr_mirror_stale() == 0, "*SRDATA, other commands and other ROMs' SR... ones change nothing (%u)", swr_mirror_stale());
 #undef CLI
 }
 

@@ -30,28 +30,33 @@ BASE = {0: 0x3000, 1: 0x3000, 2: 0x3000, 3: 0x4000, 4: 0x5800, 5: 0x5800, 6: 0x6
 
 def record(name):
     vdu = [int(x) for x in open(os.path.join(GOLD, name + ".vdu")).read().split()]
-    # a state report becomes its OSBYTE: -1,a,x in the DATA; a sideways RAM
-    # report (23,0,253 chunks) the command it reports: -2,x,"text" or
-    # -3,x,block - x = 1 if ACCCON X was set, which *FX108 sets around it
-    data, i, rec = [], 0, []
+    # helper 2's reports (23,0,&FC,type then 23,0,&FD,byte ..., as
+    # 6502code/shadowhooks.asm sends them) become what they report: an OSBYTE
+    # -1,a,x; a command -2,x,"text"; an OSWORD &42 -3,x,block - x = 1 if
+    # ACCCON X was set, which *FX108 sets around it
+    data, i, rep = [], 0, None
+    def flush(rep):
+        if rep is None:
+            return []
+        x = 1 if rep[1] & 4 else 0               # rep: type (bit 7: Tube), ACCCON, payload
+        if rep[0] & 0x7F == 3:
+            return [-1, rep[2], rep[3]]
+        if rep[0] & 0x7F == 1:
+            return [-2, x, '"' + "".join(chr(c) for c in rep[2:]).rstrip("\r") + '"']
+        return [-3, x] + rep[2:12]
     while i < len(vdu):
-        if vdu[i:i + 3] == [23, 0, 254] and i + 10 <= len(vdu):
-            data += [-1, vdu[i + 3], vdu[i + 4]]
-            i += 10
-        elif vdu[i:i + 3] == [23, 0, 253] and i + 10 <= len(vdu):
-            n = vdu[i + 3]
-            rec += vdu[i + 4:i + 4 + (n & 7)]
-            if n & 0x80:
-                x = 1 if rec[1] & 4 else 0
-                if rec[0] == 1:
-                    data += [-2, x, '"' + "".join(chr(c) for c in rec[3:]).rstrip("\r") + '"']
-                else:
-                    data += [-3, x] + rec[3:13]
-                rec = []
+        if vdu[i:i + 2] == [23, 0] and i + 10 <= len(vdu) and vdu[i + 2] in (0xFC, 0xFD):
+            if vdu[i + 2] == 0xFC:
+                data += flush(rep)
+                rep = []
+            rep.append(vdu[i + 3])
             i += 10
         else:
+            data += flush(rep)
+            rep = None
             data.append(vdu[i])
             i += 1
+    data += flush(rep)
     # HIMEM below the screens, so BASIC's stack never lands in them; MODE 7 then
     # MODE 0 first, as src/tests/bbcscreen does on the Pi: both start cleared
     prog = ("5 HIMEM=&3000:VDU 22,7,22,0\n"
