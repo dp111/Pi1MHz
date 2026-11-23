@@ -46,6 +46,57 @@ Y=0 moved OSHWM from &0E to &0F, and *BASIC then came up with PAGE=&F00.
 That BREAK resets it was not read back (Beebium's screen read came back
 empty after BREAK).
 
+**Which screen *SRWRITE reads** (Beebium master-128, no Tube; distinct
+patterns poked into main RAM and LYNNE at &3000, bank 4 read back after
+each command):
+
+| command | ACCCON X (OSBYTE 108) | copied from |
+|---|---|---|
+| *SRWRITE FFFF3000 / FFFE3000 / FFFD3000 / 3000 +10 8000 4 | 0 | main |
+| the same four | 1 | shadow |
+
+The address's high word does not pick the screen - the INFERRED "&FFFE =
+shadow" in section 3 is wrong.  ACCCON X alone does.  (With a Tube the high
+word still says I/O processor or second processor - INFERRED, untested.)
+
+## Redesign (2026-11-23, owner: yes): mirror, not push
+
+Section 3's push sent the screen bytes back over the bus after every
+*SRREAD.  Instead the Pi mirrors sideways RAM itself, as BBC bytes, from what
+it already has:
+
+- **The Pi keeps a copy of sideways RAM** (16 banks x 16 KB of bytes, and a
+  known/unknown flag per byte).  It starts all unknown.
+- **Screen -> SWR** (*SRWRITE, OSWORD &42 write, from an I/O address in the
+  screen): the Pi encodes its own pixels for that address range back into BBC
+  bytes (the overlay is at the Beeb's resolution in logical colours, so this
+  is exact for MODEs 0-6) and stores them in its copy: known.
+- **SWR -> screen** (*SRREAD, OSWORD &42 read, into the screen): the Pi decodes
+  the bytes from its copy into the buffer for the screen ACCCON X selects.  An
+  unknown byte leaves that screen marked for a resync (section 4).
+- **Anything else that writes SWR** - *SRWRITE or OSWORD &42 from memory the
+  Pi cannot see, *SRLOAD - marks that range unknown.  Direct writes to a
+  paged-in bank are the one blind spot; for Domesday's save / draw / restore
+  pattern the copy is exact.
+- Encoding and decoding map an address through the screen start (&350/&351)
+  and base (&34E) the hook sends, so they are right after hardware scrolls.
+  The text cursor and the pointer are taken off the buffer around them.
+
+So the 6502 side sends **parameters only**, as ordinary `VDU 23,0,<reg>,...`
+private commands on the existing VDU port: no data port, no flow control.
+The hooks (one page at OSHWM):
+
+- BYTEV: OSBYTE 112/113/114 after the MOS -> the new value.
+- CLIV: every command starting SR (SRREAD, SRWRITE, SRLOAD, any
+  abbreviation) is forwarded as text, after the MOS returns from it (an error
+  never returns, so a failed command is never mirrored), with ACCCON X, the
+  Tube flag, screen start and base.  The Pi parses it - host-testable, and
+  the 6502 needs no parser.
+- WORDV: OSWORD &42 after the MOS -> its 12-byte block, same context.
+
+The push transport (section 3) stays in the plan only as the fallback if a
+measured case shows SWR contents the Pi could not have seen.
+
 # Master shadow screens on the HDMI overlay
 
 ## The problem
