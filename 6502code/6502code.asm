@@ -670,8 +670,8 @@ ORG &FD00
   LDA #0 : LDX #1 : JSR OSBYTE
   CPX #3                    ; a Master (MEASURED: 3) or later
   BCS master
-  LDA #24 : LDY #2          ; B, B+: helper 24 at &FD03
-  JMP &FDF7
+  LDX #24                   ; B, B+: helper 24, entered as any helper is (it has
+  JMP &FC88                 ; no PAGESWITCH trailer for a page switch to land on)
 .master
   LDA #0 : STA movepage     ; (a page's bytes can outlive a run)
   LDA &20B : STA sig+2      ; in already: BYTEV's page holds the hooks
@@ -1544,11 +1544,13 @@ ec_live = editcursor+&27    ; +0 the INSV stub has run since the reset, +2 REMV
 ; that name this page change (page 26)
 SHADOW_TEST = 0
 SH_IMG_OFF = 5
+SH_TRAMP = 256-9            ; in the hooks' page: a copy of PAGESWITCH (page 26)
 ORG &FD00
     PAGERTS
     ASSERT P% = &FD00+SH_IMG_OFF
 IMG_BASE = &FD00+SH_IMG_OFF
 INCLUDE "shadowhooks.asm"
+ASSERT SH_IMG_OFF + sh_end - sh_start <= SH_TRAMP
 .sh25_copy                  ; X = the page
     STX sh25_dst+2
     LDY #0
@@ -1574,16 +1576,10 @@ ORG &FD00
     PAGERTS
 .*sh26_install              ; X = the hooks' page
     STX tp
-    STX rd+2 : STX wr+2
+    STX wr+2
     LDY #SH_NRELOC-1
-.reloc
-    LDX table,Y
-.rd
-    LDA &FF00+SH_IMG_OFF,X
-    CMP #&FD                ; as assembled; anything else: the copy is not ours
-    BEQ relocok
-    JMP broken
-.relocok
+.reloc                      ; each high byte that names page &FD (as assembled)
+    LDX table,Y             ; becomes the hooks' page
     LDA tp
 .wr
     STA &FF00+SH_IMG_OFF,X
@@ -1637,14 +1633,22 @@ ORG &FD00
     LDA &20F
     CMP #&FC
     BEQ done
-    LDA #24 : LDY #8        ; the redirector, helper 24 at &FD09
-    JMP &FDF7
+    ; the redirector, helper 24 at &FD09.  A page switch runs the trailer's
+    ; second half from the page it lands on, and page 24 has none, so the
+    ; switch runs from a copy in the hooks' page (spare bytes past them)
+    LDA tp : STA tr+2 : STA tj+2
+    LDY #8
+.trcopy
+    LDA &FDF7,Y             ; this page's own trailer (PAGESWITCH)
+.tr
+    STA &FF00+SH_TRAMP,Y
+    DEY
+    BPL trcopy
+    LDA #24 : LDY #8
+.tj
+    JMP &FF00+SH_TRAMP
 .done
     PAGERTS
-.broken                     ; vectors untouched: nothing is hooked
-    LDX #sh27_msg_broken-sh27_msgs
-    LDA #27 : LDY #LO(sh27_say-1)
-    JMP &FDF7
 
 .tp      EQUB 0
 .table   SH_RELOC_TABLE
@@ -1661,7 +1665,7 @@ ORG &FD00
 }
 
 ; Page 27 (not a helper: run by itself it returns)
-; helper 2's messages, for pages 2 and 26
+; helper 2's messages, for page 2
 {
 ORG &FD00
     PAGERTS
@@ -1676,7 +1680,6 @@ ORG &FD00
 .*sh27_msgs
 .*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
 .*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0
-.*sh27_msg_broken EQUS "Helper 2: the hooks did not copy, nothing hooked", 13, 0
     PAGESWITCHORG
     PAGESWITCH
     ENDBLOCK &1B00
