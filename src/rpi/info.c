@@ -86,6 +86,20 @@ bool board_usb_behind_hub(void) {
    }
 }
 
+/* The Pi 3 Model B and B+ (new-style types 0x08, 0x0D): the 3.5 mm jack's
+   PWM is on GPIO 40/41.  Unknown revision = no: the pins are left alone. */
+bool board_jack_on_gpio40_41(void) {
+   uint32_t rev = get_revision() & 0xFFFFFFu;
+   if (!(rev & (1u << 23)))
+      return false;
+   switch ((rev >> 4) & 0xFFu) {
+   case 0x08u: case 0x0Du:            /* 3B, 3B+ */
+      return true;
+   default:
+      return false;
+   }
+}
+
 /* The Pi 3 Model B+ (new-style type 0x0D), whose LAN7515 usb_ether.c drives.
    The older Model Bs' LAN951x is a different chip: not yet. */
 bool board_wired_ethernet(void) {

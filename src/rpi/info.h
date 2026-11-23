@@ -27,6 +27,11 @@ extern bool board_usb_behind_hub(void);
 /* Has a wired Ethernet chip this firmware drives: the Pi 3 Model B+'s
    LAN7515 (usb_ether.c). */
 extern bool board_wired_ethernet(void);
+/* The 3.5 mm jack's PWM is on GPIO 40 (PWM0, left) and 41 (PWM1, right):
+   Pi 3 Model B and B+.  (Their WL_REG_ON is on the firmware's GPIO
+   expander; a Zero 2 W's is GPIO 41.)  Main loop only (a mailbox call
+   until the revision is known). */
+extern bool board_jack_on_gpio40_41(void);
 /* Ask the board revision with the full mailbox bound, once per session.
    Boot context only (usb_init), so the poll path above finds it cached. */
 extern void board_revision_prime(void);

@@ -4,6 +4,7 @@
 #include "hdmi_audio.h"
 #include "rpi.h"
 #include "gpio.h"
+#include "info.h"    // board_jack_on_gpio40_41
 #include "../Pi1MHz.h"   // for AUDIO_PIN
 #include "../config.h"   // Audio_out
 #include "asm-helpers.h"
@@ -273,6 +274,14 @@ void rpi_audio_mute_beeb(bool mute)
    // to an input (hi-Z) turns off Beeb audio; ALT0 routes PWM1 back to it.
    beeb_muted = mute;
    RPI_SetGpioPinFunction(AUDIO_PIN, mute ? FS_INPUT : FS_ALT0);
+   /* With the Beeb pin off, PWM0/PWM1 carry L/R apart (pack_frame): on a
+      Pi 3B/3B+ route them to the jack, GPIO 40/41 ALT0 - nothing else sets
+      those, so the jack was silent.  Back to inputs when the pin has the
+      sound again, as they were before. */
+   if (board_jack_on_gpio40_41()) {
+      RPI_SetGpioPinFunction(RPI_GPIO40, mute ? FS_ALT0 : FS_INPUT);
+      RPI_SetGpioPinFunction(RPI_GPIO41, mute ? FS_ALT0 : FS_INPUT);
+   }
 }
 
 bool rpi_audio_beeb_muted(void)
