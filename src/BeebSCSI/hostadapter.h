@@ -58,6 +58,11 @@ uint32_t hostadapterPerformWriteDMALen(uint8_t *dataBuffer, uint32_t length);
 uint32_t hostadapterPerformReadDMA(const uint8_t *dataBuffer);
 uint32_t hostadapterPerformWriteDMA(uint8_t *dataBuffer);
 
+// Around one sector's byte loop: BeebSCSI's cli()/sei() on the Pi
+// (cpuspecific.h) - the audio DMA interrupt is held off meanwhile
+void hostadapterTransferBegin(void);
+void hostadapterTransferEnd(void);
+
 bool hostadapterConnectedToExternalBus(void);
 
 void hostadapterWriteResetFlag(bool flagState);

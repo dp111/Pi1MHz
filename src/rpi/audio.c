@@ -194,6 +194,7 @@ static void dma_stop(dma_sink_t *s)
    runs even when HDMI has the sound (see audio_claim), and its interrupts
    would otherwise arrive for a sink nobody is filling. */
 static volatile bool irq_held;        /* audio_irq_hold(): a SCSI transfer is moving bytes */
+static bool held_flat;                /* the hold flattened the buffers */
 
 static void dma_irq_route(const dma_sink_t *on)
 {
@@ -304,11 +305,12 @@ static void pwm_start(uint32_t samplerate, uint32_t frames)
 /* Shaper state of one PWM channel: the last four errors (Q14 counts) as
    int16 pairs - e01 holds the newest in its low half and the one before in
    its high half, e23 the two before those - and the last sample in, where
-   the next interpolation starts.  |error| <= 2^13 and every tap fits int16,
+   the next interpolation starts; x[] is the interpolation EQ's history
+   (pwm_eq).  |error| <= 2^13 and every tap fits int16,
    so the 4-tap sum is two dual 16x16 multiply-accumulates (ARMv6 SMLAD/
    SMUAD, the ARM1176 included) on half the registers: with both channels'
    state in registers at once the stereo loop no longer spills. */
-typedef struct { uint32_t e01, e23; int32_t prev; } pwm_shaper_t;
+typedef struct { uint32_t e01, e23; int32_t prev; int32_t x[6]; } pwm_shaper_t;
 
 #define PWM_PACK16(lo, hi) (((uint32_t)(uint16_t)(lo)) | ((uint32_t)(uint16_t)(hi) << 16))
 
@@ -347,8 +349,32 @@ uint32_t pwm_quant(int32_t v, int32_t range, uint32_t *e01, uint32_t *e23)
    return (uint32_t)out;
 }
 
-/* The pack loops below write PWM_OSR word pairs per frame on [0..range]
-   centred at mid-rail.  The words step linearly from the previous sample to
+/* The interpolation in the pack loops below (and the hold of each word)
+   rolls off like a triangular kernel: -1.3 dB at 10 kHz and -2.9 at 15 kHz
+   at 46875 Hz, the same fraction of any producer's rate.  Every producer
+   on the PWM gets it, so it is taken out here, at the producer's rate:
+   a linear-phase FIR, 7 taps symmetric about x[n-3] (3 samples' delay),
+   within 0.28 dB of flat to 20 kHz at 46875 Hz.  Q14, from
+   tools/pwm_interp_eq.py - rerun it, do not hand-edit; the Music 5000's
+   per-path filters count this EQ as part of the PWM.  The taps' magnitudes
+   sum to under 2.0, so |in| <= 2^16 keeps the sum inside int32; the output
+   can pass int16 a little (+5.7 dB at the top), which pwm_quant clamps. */
+#define PWM_EQ_TAPS 4
+static const int32_t pwm_eq_taps[PWM_EQ_TAPS] = { 21928, -3510, 1002, -264 };
+
+static inline int32_t pwm_eq(int32_t in, int32_t x[6])
+{
+   int32_t acc = pwm_eq_taps[0] * x[2] + pwm_eq_taps[1] * (x[1] + x[3]) +
+                 pwm_eq_taps[2] * (x[0] + x[4]) + pwm_eq_taps[3] * (in + x[5]);
+   x[5] = x[4]; x[4] = x[3]; x[3] = x[2]; x[2] = x[1]; x[1] = x[0]; x[0] = in;
+   return (acc + (1 << 13)) >> 14;
+}
+
+/* The pack loops below write PWM_OSR word pairs per frame on [0..range].
+   Zero sits at count range/2 rounded down, the value of flat silence
+   (dma_fill_flat, dma_start): a zero input then quantises to exactly it
+   with no error, so shaped and flat silence are the same words and a
+   park, wake or reset makes no step.  The words step linearly from the previous sample to
    this one, ending exactly on it, and the shaper runs on every word.  The
    shaper state lives in locals for the frame: dst is a uint32_t store,
    which may alias the state, and would otherwise force a reload on every
@@ -360,7 +386,9 @@ static void pwm_emit_stereo(int32_t l, int32_t r, pwm_shaper_t *sl, pwm_shaper_t
                             uint32_t *dst)
 {
    const int32_t range = (int32_t)audio_range;
-   const int32_t mid = range << 15;
+   const int32_t mid = (range >> 1) << 16;
+   l = pwm_eq(l, sl->x);
+   r = pwm_eq(r, sr->x);
    uint32_t l01 = sl->e01, l23 = sl->e23, r01 = sr->e01, r23 = sr->e23;
    int32_t vl = sl->prev * range + mid, vr = sr->prev * range + mid;
    const int32_t stepl = ((l - sl->prev) * range) >> PWM_OSR_SHIFT;
@@ -383,7 +411,8 @@ static void pwm_emit_stereo(int32_t l, int32_t r, pwm_shaper_t *sl, pwm_shaper_t
 static void pwm_emit_mono(int32_t sample, pwm_shaper_t *st, uint32_t *dst)
 {
    const int32_t range = (int32_t)audio_range;
-   const int32_t mid = range << 15;
+   const int32_t mid = (range >> 1) << 16;
+   sample = pwm_eq(sample, st->x);
    uint32_t e01 = st->e01, e23 = st->e23;
    int32_t v = st->prev * range + mid;
    const int32_t step = ((sample - st->prev) * range) >> PWM_OSR_SHIFT;
@@ -473,11 +502,18 @@ static void claim(const audio_producer_t *p);
 /* Ownership and the sink are changed with IRQs masked (FIQ, the bus,
    stays live): an IRQ-driven producer renders from the DMA interrupt and
    must never see a half-switched owner, ring or sink. */
+/* The old owner is dropped and the interrupt unrouted with IRQs masked,
+   so the IRQ never renders for a half-switched owner, ring or sink; the
+   sink is then reconfigured with IRQs live - an HDMI start waits up to
+   2 x 100 ms, which masked would overrun the UART's FIFO - and claim()
+   publishes the new owner masked again. */
 void audio_claim(const audio_producer_t *p)
 {
    unsigned int cpsr = _disable_irq_cspr();
-   claim(p);
+   owner = NULL;
+   dma_irq_route(NULL);
    _set_interrupts(cpsr);
+   claim(p);
 }
 
 static void claim(const audio_producer_t *p)
@@ -488,8 +524,6 @@ static void claim(const audio_producer_t *p)
       memset(ring, 0, sizeof(ring));
       ring_zeroed = true;
    }
-   owner = p;
-   owner_mono = p->mono;
    audio_flush();
    mute_l = mute_r = false;
    err_l = err_r = (pwm_shaper_t){ 0 };
@@ -521,9 +555,23 @@ static void claim(const audio_producer_t *p)
       pwm_start(p->rate, sink == SINK_PWM ? frames : AUDIO_DMA_FRAMES);
    if (sink == SINK_PWM)
       active = &pwm_sink;
+
+   unsigned int cpsr = _disable_irq_cspr();
+   owner = p;
+   owner_mono = p->mono;
    irq_parked = false;
    quiet_blocks = 0;
-   dma_irq_route(active);
+   if (active) {
+      /* whatever the buffers held was not this owner's: not underruns */
+      active->stalled = true;
+      active->buffer_state = 0;
+      if (active == &hdmi_sink)
+         hdmi_audio_block_restart();
+   }
+   /* Only an IRQ-driven owner needs the block interrupt: the others are
+      pumped from the main loop, and the IRQ would only acknowledge it. */
+   dma_irq_route(p->render ? active : NULL);
+   _set_interrupts(cpsr);
    /* The core drains the ring from the idle loop itself, whoever the
       producer is (registration is idempotent). */
    Pi1MHz_Register_Poll(audio_poll, "audio");
@@ -540,7 +588,7 @@ void audio_release(const audio_producer_t *p)
 }
 
 
-static void dma_fill_flat(dma_sink_t *s, uint32_t *dst, uint32_t frames);
+static void dma_flatten(dma_sink_t *s);
 
 void audio_bbc_reset(void)
 {
@@ -557,11 +605,7 @@ void audio_bbc_reset(void)
       owner = NULL;
       audio_flush();
       if (active)
-         for (uint32_t b = 0; b < 2u; b++) {
-            uint32_t *buf = &active->buf[b * active->buf_words];
-            dma_fill_flat(active, buf, active->frames);
-            _clean_cache_area(buf, active->frames * active->osr * 2u * sizeof(uint32_t));
-         }
+         dma_flatten(active);
    }
    _set_interrupts(cpsr);
 }
@@ -712,6 +756,20 @@ static void dma_fill_flat(dma_sink_t *s, uint32_t *dst, uint32_t frames)
       err_l = err_r = (pwm_shaper_t){ 0 };
 }
 
+/* Both buffers flat at once, the one playing included (it plays flat from
+   here on), and the sink's handover state reset to match: the DMA loops
+   silence on its own until the producer renders again. */
+static void dma_flatten(dma_sink_t *s)
+{
+   for (uint32_t b = 0; b < 2u; b++) {
+      uint32_t *buf = &s->buf[b * s->buf_words];
+      dma_fill_flat(s, buf, s->frames);
+      _clean_cache_area(buf, s->frames * s->osr * 2u * sizeof(uint32_t));
+   }
+   s->stalled = true;
+   s->buffer_state = 0;
+}
+
 /* One block of flat silence into the free buffer, consuming the (silent)
    frames the producer has just rendered. */
 static void pump_flat(dma_sink_t *s)
@@ -779,6 +837,15 @@ void audio_irq_hold(void)
    unsigned int cpsr = _disable_irq_cspr();
    irq_held = true;
    dma_irq_route(NULL);
+   /* A sector's bytes outlast the DMA's two buffers (an ADFS sector is
+      ~1.3 ms, 16-frame blocks 0.34 ms each), and the DMA would loop them
+      through the hold: a buzz at the block rate.  Flat silence instead -
+      the synth gaps while the disc moves. */
+   const audio_producer_t *o = owner;
+   if (active && o && o->render && !irq_parked) {
+      dma_flatten(active);
+      held_flat = true;
+   }
    _set_interrupts(cpsr);
 }
 
@@ -787,7 +854,11 @@ void audio_irq_release(void)
    unsigned int cpsr = _disable_irq_cspr();
    if (irq_held) {
       irq_held = false;
-      if (active && !irq_parked)
+      if (held_flat && active == &hdmi_sink)
+         hdmi_audio_block_restart();
+      held_flat = false;
+      const audio_producer_t *o = owner;
+      if (active && o && o->render && !irq_parked)
          dma_irq_route(active);       /* a block finished meanwhile: renders at once */
    }
    _set_interrupts(cpsr);
@@ -804,6 +875,8 @@ void audio_irq_wake(void)
       /* The DMA replayed silence while parked: not underruns */
       active->stalled = true;
       active->buffer_state = 0;
+      if (active == &hdmi_sink)
+         hdmi_audio_block_restart();
       dma_irq_route(active);          /* its INT is pending: renders at once */
    }
    _set_interrupts(cpsr);

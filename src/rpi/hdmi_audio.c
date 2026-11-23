@@ -305,6 +305,11 @@ static inline uint32_t subframe(int16_t s, uint32_t cbit, bool block_start)
     return w;
 }
 
+void hdmi_audio_block_restart(void)
+{
+    hd.frame = 0;
+}
+
 void hdmi_audio_pack(int16_t l, int16_t r, uint32_t *out)
 {
     uint32_t f = hd.frame;

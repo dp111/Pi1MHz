@@ -20,9 +20,10 @@
 #      times the output path it drives, equals the real unit: the analogue
 #      stage times the real DAC's sample-and-hold at 46875 Hz.  One filter
 #      per output path:
-#        jack  46875 Hz - the PWM's 4x linear interpolation (exact) and the
-#              Pi 3B+ headphone jack's own low-pass, 1 pole at 25.8 kHz;
-#        pin   46875 Hz - the same interpolation and the Beeb's audio path
+#        jack  46875 Hz - the PWM: its 4x linear interpolation times the
+#              sink's EQ for it (tools/pwm_interp_eq.py, flat to 0.28 dB),
+#              and the Pi 3B+ headphone jack's own low-pass, 1 pole at 25.8 kHz;
+#        pin   46875 Hz - the same PWM and the Beeb's audio path
 #              from the 1MHz bus pin: a 2-pole low-pass, 7.0 kHz Q 0.69.
 #              Its 95 Hz high-pass is left alone (no bass boost);
 #        hdmi  48000 Hz - nothing: no hold, the sink is taken as flat;
@@ -36,9 +37,13 @@
 #
 # Needs numpy and scipy.  Usage: tools/make_m5000_filter.py > src/m5000_filter.h
 
+import os
 import sys
 import numpy as np
 from scipy.optimize import least_squares
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pwm_interp_eq   # noqa: E402  the PWM sink's interpolation and its EQ
 
 M5000_RATE = 46875.0
 Q = 29
@@ -84,16 +89,12 @@ def fit_poles():
     return [-w1, -w2] + list(np.roots([1, w0 / qf, w0 * w0])), p, err
 
 
-PWM_OSR = 4
-
-
 def path(name, f):
     """The magnitude of the output path after the filter, 1.0 at DC."""
     if name in ("hdmi", "flat"):
         return np.ones_like(f)
-    fo = PWM_OSR * M5000_RATE
-    interp = (np.sin(np.pi * f / M5000_RATE) / (PWM_OSR * np.sin(np.pi * f / fo))) ** 2
-    pwm = np.abs(interp * np.sinc(f / fo))
+    fn = f / M5000_RATE
+    pwm = pwm_interp_eq.interp(fn) * pwm_interp_eq.eq_response(fn)   # the sink's EQ x interpolation
     s = 1j * f
     if name == "jack":
         return pwm * np.abs(1 / (1 + s / 25.8e3))
@@ -125,8 +126,13 @@ def design(fs, path_name):
         w = np.where(f < 15000, 1.0, 0.3)
         return 20 * np.log10(np.abs(resp(b1, pair_real) * resp(b2, pair_cplx)) * pth / real) * w
 
-    x0 = [np.sum(pair_real) / 3] * 3 + [np.sum(pair_cplx), 0.0, 0.0]
-    b1, b2 = unpack(least_squares(resid, x0).x)
+    # The fit has local minima (the pin's lands on one 0.8 dB out from the
+    # plain start): several fixed starts, the best kept.
+    starts = [[np.sum(pair_real) / 3] * 3 + [np.sum(pair_cplx), 0.0, 0.0]]
+    rng = np.random.default_rng(5000)
+    starts += [list(rng.uniform(-1.0, 1.0, 6)) for _ in range(24)]
+    fits = [least_squares(resid, x0) for x0 in starts]
+    b1, b2 = unpack(min(fits, key=lambda r: r.cost).x)
     sos = [(b1, pair_real), (b2, pair_cplx)]
 
     def quant(x):

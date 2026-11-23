@@ -38,6 +38,10 @@ uint32_t hdmi_audio_fifo_bus(void);
 /* Convert one stereo frame to two IEC958 subframes, advancing the
    192-frame block counter. Samples are 16-bit. */
 void hdmi_audio_pack(int16_t l, int16_t r, uint32_t *out);
+/* The next packed frame starts a new 192-frame IEC958 block (B preamble,
+   channel status from bit 0): after the DMA has looped silence of its own
+   (audio.c parks or holds), so the receiver sees a clean block start. */
+void hdmi_audio_block_restart(void);
 
 /* Diagnostics */
 uint32_t hdmi_audio_hsm_hz(void);

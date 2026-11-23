@@ -13,35 +13,35 @@
 typedef struct { int32_t b[3]; int32_t a[2]; } m5000_biquad_t;
 
 /* 46875 Hz, PWM to the Pi's headphone jack: analogue fit 3208 Hz, 7732 Hz, f0 3216 Hz Q 0.667 (0.004 dB);
-   quantised filter x path vs the real unit: max 0.00 dB to 10 kHz, 0.06 dB
+   quantised filter x path vs the real unit: max 0.02 dB to 10 kHz, 0.16 dB
    to 20 kHz; filter peak -0.00 dB */
 static const m5000_biquad_t m5000_filter_46875_jack[2] = {
-   { { -6633706, 32701309, 95015359 }, { -539669739, 123881789 } },
-   { { 67706194, 2716893, 1946997 }, { -745806783, 281305954 } },
+   { { 56334616, 51176776, 13571570 }, { -539669739, 123881789 } },
+   { { 3914912, -19779103, 88234274 }, { -745806783, 281305954 } },
 };
 
 /* 46875 Hz, PWM to the Beeb's 1MHz bus audio pin: analogue fit 3208 Hz, 7732 Hz, f0 3216 Hz Q 0.667 (0.004 dB);
-   quantised filter x path vs the real unit: max 0.01 dB to 10 kHz, 0.12 dB
+   quantised filter x path vs the real unit: max 0.02 dB to 10 kHz, 0.10 dB
    to 20 kHz; filter peak -0.00 dB */
 static const m5000_biquad_t m5000_filter_46875_pin[2] = {
-   { { 264587459, -210816958, 67312461 }, { -539669739, 123881789 } },
-   { { 16836278, 62649138, -7115334 }, { -745806783, 281305954 } },
+   { { 3654647, 80621926, 36806389 }, { -539669739, 123881789 } },
+   { { 44370453, -136593001, 164592632 }, { -745806783, 281305954 } },
 };
 
 /* 48000 Hz, HDMI (and its recordings): analogue fit 3208 Hz, 7732 Hz, f0 3216 Hz Q 0.667 (0.004 dB);
    quantised filter x path vs the real unit: max 0.00 dB to 10 kHz, 0.02 dB
    to 20 kHz; filter peak -0.00 dB */
 static const m5000_biquad_t m5000_filter_48000[2] = {
-   { { 63789434, 48307477, 5097459 }, { -547890094, 128213552 } },
-   { { 62995691, 6702512, -162310 }, { -752934635, 285599615 } },
+   { { 1937037, 24052989, 91204345 }, { -547890094, 128213552 } },
+   { { 28025599, 43043768, -1533474 }, { -752934635, 285599615 } },
 };
 
 /* 46875 Hz, recordings: the real unit, no output path: analogue fit 3208 Hz, 7732 Hz, f0 3216 Hz Q 0.667 (0.004 dB);
-   quantised filter x path vs the real unit: max 0.00 dB to 10 kHz, 0.04 dB
+   quantised filter x path vs the real unit: max 0.00 dB to 10 kHz, 0.03 dB
    to 20 kHz; filter peak -0.00 dB */
 static const m5000_biquad_t m5000_filter_46875_flat[2] = {
-   { { 5076491, 49777115, 66229356 }, { -539669739, 123881789 } },
-   { { 65712726, 6802626, -145269 }, { -745806783, 281305954 } },
+   { { 2216945, 24647111, 94218906 }, { -539669739, 123881789 } },
+   { { 29472572, 44875709, -1978198 }, { -745806783, 281305954 } },
 };
 
 #endif

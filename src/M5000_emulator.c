@@ -208,9 +208,9 @@ static void synth_reset(struct synth *s, uint8_t * ptr)
    K = 32768 * 65536 / (512 * range) = 2^22 / range,
    with range the 5333 the PWM had at 46875 Hz with its clock at PLLD/2
    (M5000_S16_REF_RANGE).  That is now a fixed reference, NOT the live PWM
-   range: pwm_pack() maps int16 onto whatever range the PWM has, so the
-   PWM divisor changes the jack's resolution, not this level, and HDMI
-   sees the same level as the pin.  The level is M5000_Gain's alone.
+   range: the PWM sink (rpi/audio.c, pwm_emit_*) maps int16 onto whatever
+   range the PWM has, so the PWM divisor changes the jack's resolution,
+   not this level, and HDMI sees the same level as the pin.  The level is M5000_Gain's alone.
    (2^21 - "full scale was 1024*range" - halved the output by confusing
    the span with the amplitude.) */
 #define M5000_S16_REF_RANGE (250000000 / M5000_SAMPLE_RATE)   /* 5333 */
@@ -788,11 +788,10 @@ static bool m5000_render(void)
          /* At rest a synth is unchanged by any number of
             update_channels() calls, so a whole run of samples can skip
             its 16 channel updates on one test instead of paying for
-            them.  The run is capped rather than being the whole block:
-            a block is several milliseconds' worth whenever another poll
-            task has stalled the loop, and a synth woken by a register
-            write part-way through must not have its first note deferred
-            to the next block. */
+            them.  The run is capped at M5000_REST_RECHECK frames so that a
+            synth woken by a register write part-way through a long block
+            is not deferred to the next one; at the IRQ's 16-frame blocks
+            (M5000_BLOCK_FRAMES) one test covers the block. */
          uint32_t n = left > M5000_REST_RECHECK ? M5000_REST_RECHECK : left;
          left -= n;
 
@@ -877,6 +876,40 @@ static void M5000_remount(void)
    }
 }
 
+/* Everything that depends on where the sound goes - the rate, the gain's
+   default, autorange's view of the pin's sum, the output filter - from the
+   audio core's current sink.  Run before claiming, and again if the claim
+   fell back from HDMI to the pin. */
+static void m5000_output_setup(void)
+{
+   const bool hdmi = audio_out_is_hdmi();
+   m5000_pin_sums = !hdmi && !rpi_audio_beeb_muted();
+   M5000_gain();                     /* its default depends on m5000_pin_sums */
+   if (hdmi) {
+      m5000_producer.rate = 48000;
+      m5000_freq_mul = 125;
+   } else {
+      m5000_producer.rate = M5000_SAMPLE_RATE;
+      m5000_freq_mul = 128;
+   }
+   /* On unless M5000_Filter=off: the real unit's sound.  One design per
+      output path, each taking out what that path does itself - the Pi
+      jack's low-pass, the Beeb's 7 kHz low-pass from the bus pin (the PWM's
+      interpolation is the sink's own EQ's to undo, rpi/audio.c) - so they
+      do not stack (m5000_filter.h).  With the pin on, the jack is not
+      driven (rpi_audio_mute_beeb). */
+   const char *f = config_get("M5000_Filter");
+   if (f && strcasecmp(f, "off") == 0) {
+      m5000_filter = m5000_rec_filter = NULL;
+   } else if (hdmi) {
+      m5000_filter = m5000_rec_filter = m5000_filter_48000;
+   } else {
+      m5000_filter = m5000_pin_sums ? m5000_filter_46875_pin : m5000_filter_46875_jack;
+      m5000_rec_filter = m5000_filter_46875_flat;
+   }
+   memset(m5000_filter_state, 0, sizeof m5000_filter_state);
+}
+
 void M5000_emulator_init(uint8_t instance, uint8_t address)
 {
    fx_pointer = instance ;
@@ -903,9 +936,6 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
       antilogtable[n] = ( (1<<C)*((S<<1) + 33) - 33);
    }
 
-   m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
-   M5000_gain();                     /* its default depends on m5000_pin_sums */
-
    synth_reset(&m5000, &Pi1MHz->JIM_ram[0x3000]);
    synth_reset(&m3000, &Pi1MHz->JIM_ram[0x5000]);
 
@@ -914,31 +944,14 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
       divisor now is (see M5000_S16_REF_RANGE) */
    M5000_s16_scale = (int32_t)((1 << 22) / M5000_S16_REF_RANGE);
    M5000_left_error = M5000_right_error = 0;
-   if (audio_out_is_hdmi()) {
-      m5000_producer.rate = 48000;
-      m5000_freq_mul = 125;
-   } else {
-      m5000_producer.rate = M5000_SAMPLE_RATE;
-      m5000_freq_mul = 128;
-   }
-   {
-      /* On unless M5000_Filter=off: the real unit's sound.  One design per
-         output path, each taking out what that path does itself - the
-         PWM's interpolation, the Pi jack's low-pass, the Beeb's 7 kHz
-         low-pass from the bus pin - so they do not stack (m5000_filter.h).
-         With the pin on, the jack is not driven (rpi_audio_mute_beeb). */
-      const char *f = config_get("M5000_Filter");
-      if (f && strcasecmp(f, "off") == 0) {
-         m5000_filter = m5000_rec_filter = NULL;
-      } else if (m5000_producer.rate == 48000) {
-         m5000_filter = m5000_rec_filter = m5000_filter_48000;
-      } else {
-         m5000_filter = m5000_pin_sums ? m5000_filter_46875_pin : m5000_filter_46875_jack;
-         m5000_rec_filter = m5000_filter_46875_flat;
-      }
-      memset(m5000_filter_state, 0, sizeof m5000_filter_state);
-   }
+   m5000_output_setup();
    audio_claim(&m5000_producer);
+   /* Audio_out=hdmi with no HDMI audio (DVI, no display): the claim fell
+      back to the Beeb pin, which the setup above did not plan for */
+   if (m5000_producer.rate == 48000 && !audio_out_is_hdmi()) {
+      m5000_output_setup();
+      audio_claim(&m5000_producer);
+   }
 
    // register polling function
    Pi1MHz_Register_Poll(music5000_emulate, "m5000");

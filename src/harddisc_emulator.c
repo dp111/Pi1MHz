@@ -601,12 +601,12 @@ void hd_audio_service(void)
 // reads each ~5 us after its ACK without checking REQ, and a pause there
 // hangs it.  Only that interrupt: a render is tens of us, the other IRQ
 // sources are short, and the UART's must not lose serial bytes.
-void hd_transfer_begin(void)
+void hostadapterTransferBegin(void)
 {
    audio_irq_hold();
 }
 
-void hd_transfer_end(void)
+void hostadapterTransferEnd(void)
 {
    audio_irq_release();
 }
