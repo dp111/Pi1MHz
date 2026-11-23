@@ -27,8 +27,10 @@ the sound.
 M5000_Gain=5
 ```
 
-The default gain is 5: the loudest Music 5000 tunes we measured then
-play just below full volume without clipping. Quieter music can take a
+The default gain is 5 on the Pi's headphone jack and HDMI, and 3 through
+the Beeb, whose single audio line carries left and right added together:
+the loudest Music 5000 tunes we measured then play just below full volume
+without clipping. Quieter music can take a
 higher gain. Automatic scaling normally pulls the gain down
 if the output clips; to fix the gain and switch auto-scaling off, add
 1000 to the value - for example `M5000_Gain=1016` means gain 16 with

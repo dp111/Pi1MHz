@@ -127,8 +127,13 @@ Use https://wavedrom.com/editor.html
    at -32 dBFS: the PWM now has fewer levels (rpi/audio.c: PLLD/7, 4x
    oversampled, 381 at 46875 Hz instead of 5333), and its noise shaping
    makes up the rest.  This also sets the level of /audio.wav and M5000
-   recordings, which use the same gain. */
+   recordings, which use the same gain.
+   The Beeb pin is mono and carries L+R summed, which peaks higher than
+   either channel: over the same tunes the loudest sum (ANDANTE again)
+   clips above gain 3.36 and the 99th percentile above 3.9, so where the
+   pin sums the default is 3 (m5000_pin_sums). */
 #define DEFAULT_GAIN 5
+#define DEFAULT_GAIN_PIN 3
 #define M5000_SAMPLE_RATE 46875   /* 6 MHz master clock / 128 */
 
 // These variables can be setup form the Pi1MHz.cfg file.
@@ -253,7 +258,8 @@ static bool m5000_pin_sums;
 static void M5000_gain(void) {
    /* 0-2000: a gain, plus 1000 for autoranging off.  Anything else, a
       negative value included, is the default (it clamps to 256 below). */
-   gain = (int)config_get_uint("M5000_Gain", 2000u, DEFAULT_GAIN);
+   gain = (int)config_get_uint("M5000_Gain", 2000u,
+                               m5000_pin_sums ? DEFAULT_GAIN_PIN : DEFAULT_GAIN);
 
    if ( gain >1000 )
    {
@@ -462,11 +468,18 @@ static inline int32_t m5000_biquad(const m5000_biquad_t *q, int32_t *st, int32_t
    return y;
 }
 
-static inline int m5000_filter_run(int v, int32_t st[2][4])
+static inline int m5000_filter_run(const m5000_biquad_t *q, int v, int32_t st[2][4])
 {
-   v = m5000_biquad(&m5000_filter[0], st[0], v);
-   return m5000_biquad(&m5000_filter[1], st[1], v);
+   v = m5000_biquad(&q[0], st[0], v);
+   return m5000_biquad(&q[1], st[1], v);
 }
+
+/* Recordings get the real unit's sound itself, not the output path's
+   correction (a WAV is played on someone else's DAC): their own filter
+   and state while the output's is a corrected one - at 46875 Hz.  At
+   48000 (HDMI) the output filter has no correction and is shared. */
+static const m5000_biquad_t *m5000_rec_filter;
+static int32_t m5000_rec_filter_state[2][2][4];
 
 static volatile bool m5000_clipped;   /* autorange halved the gain (IRQ -> main loop) */
 
@@ -513,6 +526,7 @@ static void music5000_rec_start(void)
       return;
     ram_max = (size_t)Pi1MHz->JIM_ram_size * JIM_RAM_STEP - M5000_REC_END ;
     rec_full = false;
+    memset(m5000_rec_filter_state, 0, sizeof m5000_rec_filter_state);
     record = true;                 /* last: the IRQ render starts appending */
 }
 
@@ -796,16 +810,22 @@ static bool m5000_render(void)
                update_channels(&m3000);
             int sl = m5000.sleft  + m3000.sleft;
             int sr = m5000.sright + m3000.sright;
-            /* the filter before the recording too: it is the sound the
-               real unit makes, and a capture should be what was heard */
+            /* the filter before the recording too (m5000_rec_filter): a
+               capture should sound like the real unit */
+            const int ml = sl, mr = sr;
             if (m5000_filter) {
-               sl = m5000_filter_run(sl, m5000_filter_state[0]);
-               sr = m5000_filter_run(sr, m5000_filter_state[1]);
+               sl = m5000_filter_run(m5000_filter, sl, m5000_filter_state[0]);
+               sr = m5000_filter_run(m5000_filter, sr, m5000_filter_state[1]);
             }
 
             music5000_store_sample(sl, sr, bufptr);
-            if (record)
-               store_samples(sl, sr);
+            if (record) {
+               if (m5000_rec_filter == m5000_filter)
+                  store_samples(sl, sr);
+               else
+                  store_samples(m5000_filter_run(m5000_rec_filter, ml, m5000_rec_filter_state[0]),
+                                m5000_filter_run(m5000_rec_filter, mr, m5000_rec_filter_state[1]));
+            }
             any |= (int16_t)(bufptr[0] | bufptr[1]);
             loud |= ((uint32_t)(bufptr[0] + 1) > 2u) | ((uint32_t)(bufptr[1] + 1) > 2u);
             bufptr += 2;
@@ -883,7 +903,8 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
       antilogtable[n] = ( (1<<C)*((S<<1) + 33) - 33);
    }
 
-   M5000_gain();
+   m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
+   M5000_gain();                     /* its default depends on m5000_pin_sums */
 
    synth_reset(&m5000, &Pi1MHz->JIM_ram[0x3000]);
    synth_reset(&m3000, &Pi1MHz->JIM_ram[0x5000]);
@@ -900,7 +921,6 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
       m5000_producer.rate = M5000_SAMPLE_RATE;
       m5000_freq_mul = 128;
    }
-   m5000_pin_sums = !audio_out_is_hdmi() && !rpi_audio_beeb_muted();
    {
       /* On unless M5000_Filter=off: the real unit's sound.  One design per
          output path, each taking out what that path does itself - the
@@ -908,12 +928,14 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
          low-pass from the bus pin - so they do not stack (m5000_filter.h).
          With the pin on, the jack is not driven (rpi_audio_mute_beeb). */
       const char *f = config_get("M5000_Filter");
-      if (f && strcasecmp(f, "off") == 0)
-         m5000_filter = NULL;
-      else if (m5000_producer.rate == 48000)
-         m5000_filter = m5000_filter_48000;
-      else
+      if (f && strcasecmp(f, "off") == 0) {
+         m5000_filter = m5000_rec_filter = NULL;
+      } else if (m5000_producer.rate == 48000) {
+         m5000_filter = m5000_rec_filter = m5000_filter_48000;
+      } else {
          m5000_filter = m5000_pin_sums ? m5000_filter_46875_pin : m5000_filter_46875_jack;
+         m5000_rec_filter = m5000_filter_46875_flat;
+      }
       memset(m5000_filter_state, 0, sizeof m5000_filter_state);
    }
    audio_claim(&m5000_producer);

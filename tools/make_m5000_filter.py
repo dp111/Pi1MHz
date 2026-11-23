@@ -25,7 +25,8 @@
 #        pin   46875 Hz - the same interpolation and the Beeb's audio path
 #              from the 1MHz bus pin: a 2-pole low-pass, 7.0 kHz Q 0.69.
 #              Its 95 Hz high-pass is left alone (no bass boost);
-#        hdmi  48000 Hz - nothing: no hold, the sink is taken as flat.
+#        hdmi  48000 Hz - nothing: no hold, the sink is taken as flat;
+#        flat  46875 Hz - nothing: for recordings, whose player is not ours.
 #      The paths were MEASURED 2026-11-23 (3B+, Master 128 audio out,
 #      UMC1820; M5000 sine tones 50 Hz-15 kHz with the filter off; each
 #      model within 0.25 dB).  (A plain bilinear transform is 5 dB too dull
@@ -88,7 +89,7 @@ PWM_OSR = 4
 
 def path(name, f):
     """The magnitude of the output path after the filter, 1.0 at DC."""
-    if name == "hdmi":
+    if name in ("hdmi", "flat"):
         return np.ones_like(f)
     fo = PWM_OSR * M5000_RATE
     interp = (np.sin(np.pi * f / M5000_RATE) / (PWM_OSR * np.sin(np.pi * f / fo))) ** 2
@@ -152,7 +153,8 @@ def design(fs, path_name):
 FILTERS = (
     (46875, "jack", "46875_jack", "PWM to the Pi's headphone jack"),
     (46875, "pin", "46875_pin", "PWM to the Beeb's 1MHz bus audio pin"),
-    (48000, "hdmi", "48000", "HDMI"),
+    (48000, "hdmi", "48000", "HDMI (and its recordings)"),
+    (46875, "flat", "46875_flat", "recordings: the real unit, no output path"),
 )
 
 
