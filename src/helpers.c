@@ -108,7 +108,7 @@ static volatile uint8_t  help_front;
    "  or *FX147,%d,n then *GO/GOIO FD00\r\n"                             \
    " n  Helper    (CTRL-BREAK after a ROM)\r\n"                          \
    " 0  This help\r\n"                                                   \
-   " 2  Screen redirector\r\n"                                           \
+   " 2  Screen redirector (+shadow)\r\n"                                 \
    " 3  ADFS               ADFS.rom\r\n"                                 \
    " 4  MMFS               SWMMFS.rom\r\n"                               \
    " 5  MMFS2              SWMMFS2.rom\r\n"                              \
@@ -123,6 +123,7 @@ static volatile uint8_t  help_front;
    "19  Modem (serial redirector)\r\n"                                  \
    "20  Telnetd\r\n"                                                    \
    "21  VFS (bank 8,3-0)   VFS.rom\r\n"                                 \
+   "24  Redirector, PAGE kept\r\n"                                      \
    "*FX147,%d,n     SCSIJUKE box n\r\n"                                  \
    "*FX147,202,%d then 203,1/0 M5000 rec\r\n"                          \
    "*FX147,202,%d 203,1-3 out/in/restart\r\n"                          \

@@ -34,7 +34,7 @@ part of the standard firmware set.
 |---|---|---|
 | 0 | Shows the help screen (version, build date, Pi model, temperature, this list, and the file each of helpers 10-15 would load). When it is longer than the screen it stops at each screenful: press any key to go on, Escape to stop. That works from the Beeb's keyboard, over the serial redirector and over telnet | - |
 | 1 | Status - **not implemented yet** | - |
-| 2 | Enables the screen redirector: everything the Beeb prints also appears on the Pi's HDMI output. See [Screen and video](screen-and-video.md) | - |
+| 2 | Enables the screen redirector: everything the Beeb prints also appears on the Pi's HDMI output. On a Master it follows the shadow screens too, which raises PAGE by a page. See [Screen and video](screen-and-video.md) | - |
 | 3 | Loads ADFS into sideways RAM | `/Pi1MHz/ADFS.rom` |
 | 4 | Loads MMFS into sideways RAM | `/Pi1MHz/SWMMFS.rom` |
 | 5 | Loads MMFS2 into sideways RAM | `/Pi1MHz/SWMMFS2.rom` |
@@ -50,6 +50,7 @@ part of the standard firmware set.
 | 20 | Telnet daemon: the Beeb's keyboard and screen over the network, from any telnet client (`telnetd_port` in `Pi1MHz.cfg`). See [The telnet daemon](telnetd.md) | - |
 | 21 | Loads VFS, for Domesday/VFS volumes, into sideways RAM in bank 8, 3, 2, 1 or 0 only. See [The VFS ROM](#the-vfs-rom) | `/Pi1MHz/VFS.rom` |
 | 22, 23 | The RAM probe: `X%=23:CALL &FC88` installs it for remote debug and control over the network, and sets `*KEY10` so a soft Break reinstalls it (`X%=23:Y%=1:CALL &FC88` leaves your own `*KEY10`). **This opens the BBC to remote code execution over your WiFi.** See [the RAM probe](../dev/ramprobe.md) | - |
+| 24 | The screen redirector without shadow screens: PAGE stays where it is. Helper 2 runs this on a BBC B or B+ | - |
 
 After loading a ROM press **CTRL-BREAK** so the OS notices it.
 

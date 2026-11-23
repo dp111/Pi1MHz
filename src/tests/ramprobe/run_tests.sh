@@ -23,7 +23,7 @@ BEEBASM=${BEEBASM:-$(command -v beebasm || true)}
 if [ -n "$BEEBASM" ]; then
    echo "== 6502code.bin is up to date with 6502code.asm =="
    mkdir -p "$GEN/firmware/Pi1MHz" "$GEN/6502code"
-   cp "$SRC/../6502code/6502code.asm" "$GEN/6502code/"
+   cp "$SRC/../6502code/"*.asm "$GEN/6502code/"   # 6502code.asm and the files it includes
    (cd "$GEN/6502code" && "$BEEBASM" -i 6502code.asm >/dev/null)
    if ! cmp -s "$GEN/firmware/Pi1MHz/6502code.bin" "$CODE_BIN"; then
       echo "6502code.bin is stale: run 6502code/build.sh" >&2

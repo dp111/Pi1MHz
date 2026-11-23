@@ -36,6 +36,26 @@ keyboard a few microseconds a call. Like the VDU hook, BREAK undoes them
 on a BBC B; a Master can keep them, and running helper 2 again then
 leaves them as they are.
 
+### Shadow screens (Master)
+
+On a Master, helper 2 also follows the shadow screens: a shadow MODE
+(`MODE 128+n`, or any MODE after `*SHADOW`), OSBYTE 112 and 113 choosing
+which screen is drawn into and which is shown, and copies of the screen to
+and from sideways RAM with `*SRWRITE`, `*SRREAD` and OSWORD &42 - so a
+program that saves its screen, draws over it and puts it back (Domesday
+does) shows the same on HDMI. MODEs 0-6 only; MODE 7 stays one screen.
+
+For that it keeps a page of RAM for its hooks: it raises OSHWM by a page,
+and BASIC's PAGE with it (`&E00` becomes `&F00`). So run it before loading
+a program - with a BASIC program in memory it stops and says so. If you do
+not want PAGE raised, use helper 24, today's redirector without shadow
+screens; on a BBC B or B+ helper 2 is helper 24. As with the rest of the
+redirector, BREAK undoes the hooks: run helper 2 again after one.
+
+The Pi only sees what passes through the OS: a program that writes screen
+memory directly, or copies into sideways RAM by paging it in itself, is not
+followed.
+
 You can see the same picture from another computer: with
 [WiFi](wifi.md) running, the [web interface](web-interface.md) shows a
 live snapshot at `http://Pi1MHz/framebuffer`.
