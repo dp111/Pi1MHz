@@ -101,6 +101,24 @@ CASES = {
 80 *FX114,1
 90 REPEAT UNTIL FALSE
 ''',
+ # G3 as typed on the bench: the program draws, then the rest is typed at the
+ # prompt, so its echoes go into the shadow screen until *FX112,1
+ "h4_typed_g3": (r'''
+10 VDU 22,129
+20 PRINT TAB(0,0)"TOP OF SHADOW";TAB(0,30)"ROW 30 OF SHADOW":MOVE 0,0:DRAW 1279,1023:END
+30 FOR I%=1 TO 40:PRINT "MAIN LINE ";I%:NEXT:END
+''', ["*FX113,1", "*FX112,1", "GOTO 30", "*FX113,2"]),
+ # G3 on the bench: draw the shadow screen, show and draw main, scroll it 40
+ # lines (the hidden shadow screen turns over), then show shadow again
+ "h3_hidden_scroll": r'''
+10 VDU 22,129
+20 PRINT TAB(0,0)"TOP OF SHADOW";TAB(0,30)"ROW 30 OF SHADOW":MOVE 0,0:DRAW 1279,1023
+30 *FX113,1
+40 *FX112,1
+50 FOR I%=1 TO 40:PRINT "MAIN LINE ";I%:NEXT
+60 *FX113,2
+70 REPEAT UNTIL FALSE
+''',
 }
 
 def peekw(m, a):
@@ -108,6 +126,9 @@ def peekw(m, a):
     return d[0] | (d[1] << 8)
 
 def record(name, prog, img, cap, chain, labels):
+    typed = []
+    if isinstance(prog, tuple):          # (program, lines typed at the prompt after it)
+        prog, typed = prog
     # HIMEM below the hooks; MODE 0 first, so the main screen starts clear (the
     # MODE 7 the machine starts in leaves spaces at &7C00 a shadow MODE keeps).
     # Then what helper 2 does once the hooks are in (6502code.asm, page 26): OSBYTE
@@ -140,6 +161,9 @@ def record(name, prog, img, cap, chain, labels):
             bus.write(vec, bytes([entry & 255, entry >> 8]))
         b.basic.type_and_enter("RUN")
         b.run_for_emulated_seconds(8)
+        for line in typed:
+            b.basic.type_and_enter(line)
+            b.run_for_emulated_seconds(4)
         end = peekw(m, labels["capst"] + 1)
         stream = m.peek.read(CAP, end - CAP)
         mode = m.peek.read(0x355, 1)[0]
