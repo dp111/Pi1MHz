@@ -30,11 +30,24 @@ BASE = {0: 0x3000, 1: 0x3000, 2: 0x3000, 3: 0x4000, 4: 0x5800, 5: 0x5800, 6: 0x6
 
 def record(name):
     vdu = [int(x) for x in open(os.path.join(GOLD, name + ".vdu")).read().split()]
-    # a state report becomes its OSBYTE: -1,a,x in the DATA
-    data, i = [], 0
+    # a state report becomes its OSBYTE: -1,a,x in the DATA; a sideways RAM
+    # report (23,0,253 chunks) the command it reports: -2,x,"text" or
+    # -3,x,block - x = 1 if ACCCON X was set, which *FX108 sets around it
+    data, i, rec = [], 0, []
     while i < len(vdu):
         if vdu[i:i + 3] == [23, 0, 254] and i + 10 <= len(vdu):
             data += [-1, vdu[i + 3], vdu[i + 4]]
+            i += 10
+        elif vdu[i:i + 3] == [23, 0, 253] and i + 10 <= len(vdu):
+            n = vdu[i + 3]
+            rec += vdu[i + 4:i + 4 + (n & 7)]
+            if n & 0x80:
+                x = 1 if rec[1] & 4 else 0
+                if rec[0] == 1:
+                    data += [-2, x, '"' + "".join(chr(c) for c in rec[3:]).rstrip("\r") + '"']
+                else:
+                    data += [-3, x] + rec[3:13]
+                rec = []
             i += 10
         else:
             data.append(vdu[i])
@@ -42,8 +55,15 @@ def record(name):
     # HIMEM below the screens, so BASIC's stack never lands in them; MODE 7 then
     # MODE 0 first, as src/tests/bbcscreen does on the Pi: both start cleared
     prog = ("5 HIMEM=&3000:VDU 22,7,22,0\n"
-            "10 READ N%:FOR I%=1 TO N%:READ B%:IF B%<0 READ A%,X%:I%=I%+2:CALL &FFF4 ELSE VDU B%\n"
+            "10 DIM K% 15:READ N%:FOR I%=1 TO N%:READ B%:IF B%<0 PROCx ELSE VDU B%\n"
             "15 NEXT\n20 REPEAT UNTIL FALSE\n"
+            "30 DEF PROCx\n"
+            "40 IF B%=-1 READ A%,X%:I%=I%+2:CALL &FFF4:ENDPROC\n"
+            "50 READ Q%:I%=I%+1:IF Q% A%=108:X%=1:CALL &FFF4\n"
+            "60 IF B%=-2 READ C$:I%=I%+1:OSCLI C$\n"
+            "70 IF B%=-3 FOR J%=0 TO 9:READ T%:K%?J%=T%:NEXT:I%=I%+10:A%=&42:X%=K% AND 255:Y%=K% DIV 256:CALL &FFF1\n"
+            "80 IF Q% A%=108:X%=0:CALL &FFF4\n"
+            "90 ENDPROC\n"
             "100 DATA " + str(len(data)) + "\n")
     for i in range(0, len(data), 20):
         prog += "%d DATA %s\n" % (101 + i // 20, ",".join(str(x) for x in data[i:i + 20]))

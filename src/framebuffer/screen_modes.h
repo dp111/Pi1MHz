@@ -177,6 +177,17 @@ bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display);
 uint32_t fb_get_display_address(void);
 unsigned char *fb_use_display(void);
 void fb_use_draw(unsigned char *draw_buf);
+/* For the sideways RAM mirror: screen `which`'s pixels (0 main, 1 shadow;
+   create makes the shadow one if there is none), NULL in a mode without the
+   two screens; and the CRTC start address both hang off */
+unsigned char *fb_screen_buffer(screen_mode_t *screen, int which, bool create);
+uint16_t fb_screen_start(const screen_mode_t *screen);
+/* One byte of screen `which`'s memory, as the Beeb has it: from its pixels,
+   or the bytes off the picture that a hardware scroll can bring round.
+   False if addr is not in that screen (or there is no such screen; put makes
+   the shadow one). */
+bool fb_screen_get(screen_mode_t *screen, int which, uint16_t addr, uint8_t *byte);
+bool fb_screen_put(screen_mode_t *screen, int which, uint16_t addr, uint8_t byte);
 /* VDU has cleared the text window: a full-screen one is a CLS (or a MODE),
    which on the Beeb clears all the screen memory and puts the CRTC start back
    to the base - the screen not drawn into moves back with it */

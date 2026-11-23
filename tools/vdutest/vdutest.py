@@ -379,7 +379,7 @@ def parse(text):
 def build_host():
     exe = os.path.join(tempfile.gettempdir(), "vduhost")
     src = ["vduhost.c", "stubs.c"]
-    fb  = ["framebuffer.c", "screen_modes.c", "primitives.c", "fonts.c", "teletext.c", "bbcscreen.c"]
+    fb  = ["framebuffer.c", "screen_modes.c", "primitives.c", "fonts.c", "teletext.c", "bbcscreen.c", "swrmirror.c"]
     cmd = (["gcc", "-O1", "-I", f"{ROOT}/src/framebuffer", "-I", f"{ROOT}/src", "-o", exe]
            + [os.path.join(HERE, s) for s in src]
            + [os.path.join(ROOT, "src/framebuffer", s) for s in fb] + ["-lm"])

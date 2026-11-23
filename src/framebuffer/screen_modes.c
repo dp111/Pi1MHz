@@ -1363,33 +1363,40 @@ static bool shadow_capable(const screen_mode_t *screen)
           !(screen->mode_flags & F_TELETEXT) && fb_buf[0] != fb_last_resort;
 }
 
+/* The shadow screen for this mode: made the first time one is asked for (a
+   mode change released the last one), cleared as a MODE clears.  False if
+   the mode cannot have one or the GPU has no room. */
+static bool make_shadow(screen_mode_t *screen)
+{
+   if (fb_buf1_screen == screen)
+      return true;
+   if (fb_buf[1] != NULL) {
+      screen_release_buffer(fb_handle[1]);
+      fb_buf[1] = NULL;
+      fb_handle[1] = 0;
+   }
+   fb_buf1_screen = NULL;
+   uint32_t temp = 0;
+   if (shadow_capable(screen))
+      temp = screen_allocate_buffer((uint32_t)screen->pitch * (uint32_t)screen->height, &fb_handle[1]);
+   if (temp == 0) {
+      fb_handle[1] = 0;
+      return false;
+   }
+   fb_buf[1] = (unsigned char *)temp;
+   fb_buf1_screen = screen;
+   memset(fb_tail[1], 0, sizeof fb_tail[1]);
+   unsigned char *draw_buf = fb;
+   fb = fb_buf[1];
+   screen->clear(screen, NULL, 0);
+   fb = draw_buf;
+   return true;
+}
+
 bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
 {
-   if ((draw || display) && fb_buf1_screen != screen) {
-      /* a shadow screen for this mode: made the first time one is asked for
-         (a mode change released the last one), cleared as a MODE clears */
-      if (fb_buf[1] != NULL) {
-         screen_release_buffer(fb_handle[1]);
-         fb_buf[1] = NULL;
-         fb_handle[1] = 0;
-      }
-      fb_buf1_screen = NULL;
-      uint32_t temp = 0;
-      if (shadow_capable(screen))
-         temp = screen_allocate_buffer((uint32_t)screen->pitch * (uint32_t)screen->height, &fb_handle[1]);
-      if (temp != 0) {
-         fb_buf[1] = (unsigned char *)temp;
-         fb_buf1_screen = screen;
-         memset(fb_tail[1], 0, sizeof fb_tail[1]);
-         unsigned char *draw_buf = fb;
-         fb = fb_buf[1];
-         screen->clear(screen, NULL, 0);
-         fb = draw_buf;
-      } else {
-         fb_handle[1] = 0;
-         draw = display = false;           /* no second screen: the main one */
-      }
-   }
+   if ((draw || display) && !make_shadow(screen))
+      draw = display = false;              /* no second screen: the main one */
    fb_draw = draw;
    fb = fb_buf[fb_draw];
    if (fb_disp != (uint8_t)display) {
@@ -1398,6 +1405,62 @@ bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
          screen_set_RGB_buffer(SCREEN_PLANE, (uint32_t)fb_buf[fb_disp]);
    }
    return draw || display;
+}
+
+unsigned char *fb_screen_buffer(screen_mode_t *screen, int which, bool create)
+{
+   if (!shadow_capable(screen))
+      return NULL;
+   if (which == 0)
+      return fb_buf[0];
+   if (create)
+      make_shadow(screen);
+   return fb_buf1_screen == screen ? fb_buf[1] : NULL;
+}
+
+uint16_t fb_screen_start(const screen_mode_t *screen)
+{
+   return (uint16_t)(bbc_screen_base(screen->mode_num) + fb_start_off);
+}
+
+/* addr's place in screen n's tail, or -1 if it is in the picture */
+static int tail_index(const screen_mode_t *screen, uint16_t addr)
+{
+   const int mode = screen->mode_num;
+   const uint32_t size = bbc_screen_size(mode);
+   const uint32_t pic = size - bbc_screen_tail_size(mode);
+   const uint32_t o = ((uint32_t)addr - fb_screen_start(screen) + size) % size;
+   return o < pic ? -1 : (int)(o - pic);
+}
+
+bool fb_screen_get(screen_mode_t *screen, int which, uint16_t addr, uint8_t *byte)
+{
+   const unsigned char *buf = fb_screen_buffer(screen, which, false);
+   if (buf == NULL || addr < bbc_screen_base(screen->mode_num) || addr >= 0x8000u)
+      return false;
+   const int t = tail_index(screen, addr);
+   if (t >= 0) {
+      *byte = fb_tail[which][t];
+   } else {
+      const bbc_screen_geom_t g = { (uint8_t)screen->mode_num, fb_screen_start(screen) };
+      bbc_screen_encode(buf, (uint32_t)screen->pitch, &g, addr, byte, 1);
+   }
+   return true;
+}
+
+bool fb_screen_put(screen_mode_t *screen, int which, uint16_t addr, uint8_t byte)
+{
+   unsigned char *buf = fb_screen_buffer(screen, which, true);
+   if (buf == NULL || addr < bbc_screen_base(screen->mode_num) || addr >= 0x8000u)
+      return false;
+   const int t = tail_index(screen, addr);
+   if (t >= 0) {
+      fb_tail[which][t] = byte;
+   } else {
+      const bbc_screen_geom_t g = { (uint8_t)screen->mode_num, fb_screen_start(screen) };
+      bbc_screen_decode(buf, (uint32_t)screen->pitch, &g, addr, &byte, 1);
+   }
+   return true;
 }
 
 uint32_t fb_get_display_address(void) {
@@ -1458,13 +1521,15 @@ static void fb_start_move(const screen_mode_t *screen, int32_t delta)
    const int32_t size = (int32_t)bbc_screen_size(mode);
    if (fb_buf[1] != NULL && fb_buf1_screen == screen) {
       const unsigned other = fb_draw ^ 1u;
-      if (bbc_screen_tail_size(mode) == 0) {
+      if (bbc_screen_tail_size(mode) == 0)
          rotate_lines(fb_buf[other], screen, (int)(delta / (int32_t)bbc_screen_row_bytes(mode)) * 8);
-      } else {
+      else
          bbc_screen_move_start(fb_buf[other], (uint32_t)screen->pitch, mode, delta, fb_tail[other]);
-         bbc_screen_move_tail(fb_buf[fb_draw], (uint32_t)screen->pitch, mode, delta, fb_tail[fb_draw]);
-      }
    }
+   /* the drawn screen's tail too, shadow or not: a *SRWRITE of it saves those
+      bytes, and a restore after a CLS brings them into the picture */
+   if (bbc_screen_tail_size(mode) != 0)
+      bbc_screen_move_tail(fb_buf[fb_draw], (uint32_t)screen->pitch, mode, delta, fb_tail[fb_draw]);
    fb_start_off = (uint32_t)((((int32_t)fb_start_off + delta) % size + size) % size);
 }
 

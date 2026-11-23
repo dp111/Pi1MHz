@@ -399,6 +399,7 @@ set(FrameBuffer_emulator_files
    framebuffer/framebuffer.h
    framebuffer/screen_modes.c
    framebuffer/bbcscreen.c
+   framebuffer/swrmirror.c
    framebuffer/screen_modes.h
    framebuffer/primitives.c
    framebuffer/primitives.h

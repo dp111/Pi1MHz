@@ -20,6 +20,7 @@
 #include "../rpi/systimer.h"     /* timestamps for the VDU log */
 #include <stdlib.h>
 #include "framebuffer.h"
+#include "swrmirror.h"
 #include "primitives.h"
 #include "fonts.h"
 
@@ -126,6 +127,16 @@ static volatile uint8_t flash_space_time = 25;
 // VDU 23,0,<this>,a,x,...: the Master's shadow-screen state (shadow_state), not
 // a CRTC register either
 #define SHADOW_STATE_REG 0xFEu
+// VDU 23,0,<this>,n,b0..b5: a chunk of one of the helper's sideways RAM reports
+// (shadow_record); n = the bytes in it (0-6), bit 7 on the last
+#define SHADOW_RECORD_REG 0xFDu
+#define SHADOW_RECORD_LAST 0x80u
+// a report: type, ACCCON, flags (bit 0: a Tube is on), then a *SR command's
+// text or an OSWORD &42 block
+#define SHADOW_REC_CLI    1u
+#define SHADOW_REC_OSW42  2u
+#define SHADOW_REC_TUBE   0x01u
+#define SHADOW_REC_MAX    132u
 // The copy cursor stubs (fb_edit_cursor_init): offsets from their base
 #define EDIT_REMV_OFF 0x00u   // the REMV stub: JMP (idle) or CMP (reporting) old REMV
 #define EDIT_INSV_OFF 0x1Au   // the INSV stub: a keyboard-buffer key arms the REMV stub
@@ -994,6 +1005,41 @@ static void shadow_state(const uint8_t *buf) {
    shadow_apply();
 }
 
+// VDU 23,0,SHADOW_RECORD_REG,n,b0..b5: the helper's report of a *SR command or
+// an OSWORD &42 the MOS has done, in chunks, for the sideways RAM mirror.  In
+// the VDU queue, so in order with the drawing around it.  One too long for the
+// buffer cannot be followed: the mirror is told it lost track.
+static void shadow_record(const uint8_t *buf) {
+   static uint8_t rec[SHADOW_REC_MAX];
+   static unsigned rec_len;
+   static bool rec_over;
+   const unsigned n = buf[0] & 7u;
+   if (n > 6u)
+      return;
+   if (rec_len + n > sizeof rec) {
+      rec_over = true;
+   } else {
+      memcpy(rec + rec_len, buf + 1, n);
+      rec_len += n;
+   }
+   if (!(buf[0] & SHADOW_RECORD_LAST))
+      return;
+   int tmp = disable_cursors();     // the cursor is no part of the screen's bytes
+   if (rec_over || rec_len < 3u) {
+      static const uint8_t lost[] = "SR.";      // not a command it can follow
+      swr_mirror_cli(screen, lost, sizeof lost - 1u, 0, false);
+   } else if (rec[0] == SHADOW_REC_CLI) {
+      swr_mirror_cli(screen, rec + 3, rec_len - 3u, rec[1], rec[2] & SHADOW_REC_TUBE);
+   } else if (rec[0] == SHADOW_REC_OSW42 && rec_len >= 13u) {
+      swr_mirror_osword42(screen, rec + 3, rec[1], rec[2] & SHADOW_REC_TUBE);
+   }
+   if (tmp) {
+      enable_cursors();
+   }
+   rec_len = 0;
+   rec_over = false;
+}
+
 static void vdu23_0(const uint8_t *buf) {
    // VDU 23,0: Write CRTC Register
    int tmp;
@@ -1003,6 +1049,9 @@ static void vdu23_0(const uint8_t *buf) {
       break;
    case SHADOW_STATE_REG:
       shadow_state(buf + 2);
+      break;
+   case SHADOW_RECORD_REG:
+      shadow_record(buf + 2);
       break;
    case 10:
    case 11:

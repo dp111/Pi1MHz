@@ -12,7 +12,7 @@ trap 'rm -rf "$B"' EXIT
 D=$SRC/framebuffer
 gcc -O1 -g -Wall -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I"$D" -I"$SRC" -o "$B/t" \
     "$HERE/test_bbcscreen.c" "$ROOT/tools/vdutest/stubs.c" \
-    "$D/framebuffer.c" "$D/screen_modes.c" "$D/primitives.c" "$D/fonts.c" "$D/teletext.c" "$D/bbcscreen.c" -lm
+    "$D/framebuffer.c" "$D/screen_modes.c" "$D/primitives.c" "$D/fonts.c" "$D/teletext.c" "$D/bbcscreen.c" "$D/swrmirror.c" -lm
 cases=""
 for v in "$HERE"/golden/*.vdu; do
    c=$(basename "$v" .vdu)

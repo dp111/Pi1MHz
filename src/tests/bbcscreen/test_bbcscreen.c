@@ -15,6 +15,7 @@
 #include "framebuffer.h"
 #include "screen_modes.h"
 #include "bbcscreen.h"
+#include "swrmirror.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (c) printf("PASS "); else { printf("FAIL "); fails++; } printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -29,7 +30,7 @@ static unsigned load(const char *path, uint8_t *buf, unsigned max)
 }
 
 /* The Pi's VDU state report, as the helper's hooks send it */
-static void fx(uint8_t a, uint8_t x)
+static void __attribute__((unused)) fx(uint8_t a, uint8_t x)
 {
    const uint8_t c[] = { 23, 0, 0xFE, a, x, 0, 0, 0, 0, 0 };
    for (unsigned i = 0; i < sizeof c; i++)
@@ -80,21 +81,64 @@ static void golden_case(const char *dir, const char *name)
    unsigned n = load(path, want_main, sizeof want_main);
    snprintf(path, sizeof path, "%s/%s.lynne", dir, name);
    unsigned n2 = load(path, want_shadow, sizeof want_shadow);
-   bbc_screen_geom_t g = { (uint8_t)mode, (uint16_t)start };
-   /* which buffer the Pi shows; then each buffer in turn, by pointing VDU at it */
-   const uint32_t shown = fb_get_display_address();
-   fx(112, 1);
-   const uint32_t main_buf = fb_get_address();
-   bbc_screen_encode((const uint8_t *)(uintptr_t)main_buf, (uint32_t)s->pitch, &g, base, got, n);
+   /* screen memory as the Pi holds it - pixels, and the bytes off the picture
+      (fb_screen_get) - for each screen; no shadow screen reads as zeros */
+   for (unsigned i = 0; i < n; i++)
+      if (!fb_screen_get(s, 0, (uint16_t)(base + i), &got[i])) got[i] = 0;
    unsigned d = compare("main", got, want_main, n, base);
-   fx(112, 2);
-   const uint32_t shadow_buf = fb_get_address();
-   bbc_screen_encode((const uint8_t *)(uintptr_t)shadow_buf, (uint32_t)s->pitch, &g, base, got, n2);
+   for (unsigned i = 0; i < n2; i++)
+      if (!fb_screen_get(s, 1, (uint16_t)(base + i), &got[i])) got[i] = 0;
    d += compare("shadow", got, want_shadow, n2, base);
-   const int pi_shows_shadow = shown == shadow_buf && shadow_buf != main_buf;
+   const uint32_t shown = fb_get_display_address();
+   const unsigned char *shadow_buf = fb_screen_buffer(s, 1, false);
+   const int pi_shows_shadow = shadow_buf != NULL && shown == (uint32_t)(uintptr_t)shadow_buf;
+   CHECK(fb_screen_start(s) == start, "%-16s the Pi's CRTC start &%04X", name, fb_screen_start(s));
    CHECK(n == 0x8000u - base && n2 == n && d == 0 && pi_shows_shadow == shows_shadow,
          "%-16s MODE %d start &%04X: main + shadow %u bytes each, %u differ; shows %s (Beeb %s)",
          name, mode, start, n, d, pi_shows_shadow ? "shadow" : "main", shows_shadow ? "shadow" : "main");
+}
+
+static void mirror_unit(void)
+{
+   screen_mode_t *s;
+   const uint8_t m1[] = { 22, 7, 22, 1 };
+   for (unsigned i = 0; i < sizeof m1; i++) fb_writec((char)m1[i]);
+   fb_process_vdu_queue();
+   s = fb_get_current_screen_mode();
+#define CLI(t) swr_mirror_cli(s, (const uint8_t *)(t), sizeof(t) - 1u, 0, false)
+   swr_mirror_reset();
+   CLI("SRREAD 3000 +10 8000 9");
+   CHECK(swr_mirror_stale() == 16, "an unknown bank read into the screen: 16 stale bytes (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 9");
+   CLI("SRREAD 3000 +10 8000 9");
+   CHECK(swr_mirror_stale() == 0, "written from the screen, then read back: none stale (%u)", swr_mirror_stale());
+   CLI("SRWRITE 1000 +10 8000 9");
+   CLI("SRREAD 3000 +10 8000 9");
+   CHECK(swr_mirror_stale() == 16, "written from memory the Pi cannot see: stale on the way back (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 9");
+   CLI("SRR. 3000 +10 8000 9");
+   CHECK(swr_mirror_stale() == 1, "SRR. could be SRREAD or SRROM: lost track (%u)", swr_mirror_stale());
+   CLI("SRREAD 3000 +10 8000 9");
+   CHECK(swr_mirror_stale() == 17, "... and the bank is forgotten (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 4");
+   CLI("SRWRITE 1000 +10 0");
+   CLI("SRREAD 3000 +10 8000 4");
+   CHECK(swr_mirror_stale() == 16, "a pseudo-addressed write forgets W-Z (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 4");
+   CLI("SRLOAD FRED 8000 4");
+   CLI("SRREAD 3000 +10 8000 4");
+   CHECK(swr_mirror_stale() == 16, "*SRLOAD forgets (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 4");
+   CLI("SRDATA 4");
+   CLI("CAT");
+   CLI("SRREAD 3000 +10 8000 4");
+   CHECK(swr_mirror_stale() == 0, "*SRDATA and other commands change nothing (%u)", swr_mirror_stale());
+#undef CLI
 }
 
 static void round_trip(void)
@@ -129,6 +173,7 @@ int main(int argc, char **argv)
    fb_emulator_init(0, 0xd0);
    for (int i = 2; i < argc; i++)
       golden_case(argv[1], argv[i]);
+   mirror_unit();
    round_trip();
    printf("%d failed\n", fails);
    return fails != 0;

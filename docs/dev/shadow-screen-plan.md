@@ -59,6 +59,34 @@ The address's high word does not pick the screen - the INFERRED "&FFFE =
 shadow" in section 3 is wrong.  ACCCON X alone does.  (With a Tube the high
 word still says I/O processor or second processor - INFERRED, untested.)
 
+**More, 2026-11-23 evening (Beebium master-128, MOS 3.20; each a fresh
+machine; all now golden cases in src/tests/bbcscreen):**
+
+- *OSWORD &42 direction*: +0 bit 7 set copies host -> SWR, clear SWR -> host
+  (main AA.., bank 11..: F=&80 left both AA, F=&00 both 11).  Bit 6
+  (pseudo) with a bank in +7 is "Illegal parameter".  The earlier "every
+  flag reads" came from reusing one machine across runs.
+- *\*SRWRITE/\*SRREAD arguments*: the end address is exclusive; W-Z are
+  banks 4-7; with no bank (pseudo addressing) and no *SRDATA it is
+  "Illegal parameter"; a copy past &BFFF stops there; numbers are hex with
+  no '&' ("&3000" is "Bad command"); "3000+10" needs no space; names match
+  in any case; SRW. and SRWRI. work, SR. is "Bad name".
+- *The CRTC start*: a full-screen text scroll moves it a row each way; a
+  full-screen CLS and a MODE (the same one too) put it back to the base;
+  CLG, VDU 5 + VDU 12 and a text window's scroll leave it.  The screen not
+  drawn into keeps its bytes, so its picture moves with the start.
+- *MODEs 3 and 6*: 16 KB / 8 KB hold 25 rows of 640 / 320 and 384 / 192
+  bytes more, off the picture; a scroll brings them into view, and a
+  *SRWRITE of the screen saves them.
+
+## Status (2026-11-23)
+
+Pi side built and host-tested against the ROM (src/tests/bbcscreen, 28
+cases): the codec (bbcscreen.c), two buffers + the state report (VDU
+23,0,254) + the CRTC start (screen_modes.c), the SWR mirror (swrmirror.c)
+fed by VDU 23,0,253 records.  Not yet: the 6502 page (helper 2), the helper
+renumbering, the resync, hardware.
+
 ## Redesign (2026-11-23, owner: yes): mirror, not push
 
 Section 3's push sent the screen bytes back over the bus after every
