@@ -15,7 +15,8 @@
 /* A two-buffer DMA ring into a peripheral FIFO                        */
 /*                                                                    */
 /* Both sinks are the same machine: two control blocks chained forever,*/
-/* each carrying AUDIO_DMA_FRAMES frames as word pairs; the DMA reads  */
+/* each carrying a block of frames as word pairs (PWM_OSR pairs per    */
+/* producer frame for the PWM, one for HDMI); the DMA reads            */
 /* them into the PWM FIFO (channel 5) or the HDMI MAI FIFO (channel 4) */
 /* paced by the peripheral's DREQ; we refill whichever buffer the DMA  */
 /* is not in, once it has entered the other.                           */
@@ -29,13 +30,15 @@ struct bcm2708_dma_cb {
    uint32_t stride;
    uint32_t next;
    uint32_t pad[2];
-   uint32_t buffer[AUDIO_DMA_FRAMES_MAX * 2];   /* word pairs */
 };
 
 typedef struct {
    rpi_dmax_t *chan;                /* channel registers */
    uint32_t    chan_no;
    struct bcm2708_dma_cb *cb;       /* [2], 32-byte aligned, NOINIT */
+   uint32_t   *buf;                 /* [2][buf_words], 32-byte aligned, NOINIT */
+   uint32_t    buf_words;           /* one buffer's capacity, words */
+   uint32_t    osr;                 /* word pairs per producer frame */
    uint32_t    dst_bus;             /* FIFO bus address */
    uint32_t    permap;              /* DREQ source */
 
@@ -49,7 +52,7 @@ typedef struct {
 
    uint32_t    blocks_played;       /* handovers seen - proves the sink is alive */
    uint32_t    underruns;           /* the DMA replayed a buffer nobody refilled */
-   uint32_t    frames;              /* frames per block in use */
+   uint32_t    frames;              /* producer frames per block in use */
 } dma_sink_t;
 
 /* CS for a running channel: go, mid priority, wait for outstanding writes.
@@ -59,9 +62,20 @@ typedef struct {
 
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb pwm_cb[2];
 NOINIT_SECTION static __attribute__ ((aligned (0x20))) struct bcm2708_dma_cb hdmi_cb[2];
+/* The PWM runs at PWM_OSR times the producer's rate (see pwm_emit): its
+   buffers hold PWM_OSR word pairs per frame.  Block sizes, latency and
+   every count a producer sees stay in producer frames. */
+#define PWM_OSR_SHIFT  2u
+#define PWM_OSR        (1u << PWM_OSR_SHIFT)
+#define PWM_BUF_WORDS  (AUDIO_DMA_FRAMES_MAX * 2u * PWM_OSR)
+#define HDMI_BUF_WORDS (AUDIO_DMA_FRAMES_MAX * 2u)
+NOINIT_SECTION static __attribute__ ((aligned (0x20))) uint32_t pwm_buf[2 * PWM_BUF_WORDS];
+NOINIT_SECTION static __attribute__ ((aligned (0x20))) uint32_t hdmi_buf[2 * HDMI_BUF_WORDS];
 
-static dma_sink_t pwm_sink  = { .chan = RPI_DMA5Base, .chan_no = 5, .cb = pwm_cb,  .permap = 5 };
-static dma_sink_t hdmi_sink = { .chan = RPI_DMA4Base, .chan_no = 4, .cb = hdmi_cb, .permap = HDMI_AUDIO_DREQ };
+static dma_sink_t pwm_sink  = { .chan = RPI_DMA5Base, .chan_no = 5, .cb = pwm_cb,  .permap = 5,
+                                .buf = pwm_buf,  .buf_words = PWM_BUF_WORDS,  .osr = PWM_OSR };
+static dma_sink_t hdmi_sink = { .chan = RPI_DMA4Base, .chan_no = 4, .cb = hdmi_cb, .permap = HDMI_AUDIO_DREQ,
+                                .buf = hdmi_buf, .buf_words = HDMI_BUF_WORDS, .osr = 1 };
 
 static volatile bool irq_parked;      /* silence: the active sink's DMA IRQ is off */
 static uint32_t quiet_blocks;         /* silent blocks in a row from the IRQ producer */
@@ -69,7 +83,7 @@ static uint32_t quiet_blocks;         /* silent blocks in a row from the IRQ pro
 static size_t dma_free_space(dma_sink_t *s)
 {
    uint32_t src = s->chan->SRC_ADR;
-   bool in_first = src < (((uint32_t)&s->cb[1].buffer[0]) | GPU_BASE);
+   bool in_first = src < (((uint32_t)&s->buf[s->buf_words]) | GPU_BASE);
    uint8_t playing_bit = in_first ? 1u : 2u;
    uint8_t other_bit   = in_first ? 2u : 1u;
    static uint32_t calls;
@@ -102,7 +116,7 @@ static size_t dma_free_space(dma_sink_t *s)
    if (s->buffer_state & other_bit)
       return 0;                     /* other buffer filled and pending */
 
-   s->next_buffer = in_first ? &s->cb[1].buffer[0] : &s->cb[0].buffer[0];
+   s->next_buffer = in_first ? &s->buf[s->buf_words] : &s->buf[0];
    return s->frames;
 }
 
@@ -113,40 +127,43 @@ static size_t dma_free_space(dma_sink_t *s)
    is cut short (an aborted pump, or simply a low ring). */
 static void dma_samples_written(dma_sink_t *s, uint32_t frames)
 {
-   struct bcm2708_dma_cb *cb =
-      (s->next_buffer < &s->cb[1].buffer[0]) ? &s->cb[0] : &s->cb[1];
-   cb->length = frames * 2u * sizeof(uint32_t);
-   if (s->next_buffer < &s->cb[1].buffer[0])
-      s->buffer_state |= 1;
-   else
-      s->buffer_state |= 2;
+   bool first = s->next_buffer < &s->buf[s->buf_words];
+   struct bcm2708_dma_cb *cb = first ? &s->cb[0] : &s->cb[1];
+   cb->length = frames * s->osr * 2u * sizeof(uint32_t);
+   s->buffer_state |= first ? 1u : 2u;
    // the header (length) and the samples both have to reach memory
-   _clean_cache_area(cb, sizeof(*cb) - sizeof(cb->buffer) + cb->length);
+   _clean_cache_area(cb, sizeof(*cb));
+   _clean_cache_area(s->next_buffer, cb->length);
 }
 
 static void dma_init_buffer(dma_sink_t *s, size_t buf, uint32_t fill)
 {
    struct bcm2708_dma_cb *cb = &s->cb[buf];
+   uint32_t *data = &s->buf[buf * s->buf_words];
+   uint32_t words = s->frames * s->osr * 2u;
    /* INT_EN: every finished block raises the channel's interrupt, which
       drives an IRQ-driven producer (audio_irq_service); the ARM IRQ line
       is enabled only for the active sink (dma_irq_route). */
    cb->info = BCM2708_DMA_PER_MAP(s->permap) | BCM2708_DMA_S_WIDTH | BCM2708_DMA_S_INC |
               BCM2708_DMA_D_DREQ | BCM2708_DMA_WAIT_RESP | BCM2708_DMA_INT_EN;
-   cb->src = ((uint32_t)&cb->buffer[0]) | GPU_BASE;
+   cb->src = ((uint32_t)data) | GPU_BASE;
    cb->dst = s->dst_bus;
-   cb->length = s->frames * 2u * sizeof(uint32_t);
+   cb->length = words * sizeof(uint32_t);
    cb->stride = 0;
    cb->next = (uint32_t)&s->cb[(buf + 1) % 2].info | GPU_BASE;
    cb->pad[0] = 0;
    cb->pad[1] = 0;
-   for (size_t i = 0; i < s->frames * 2u; i++)
-      cb->buffer[i] = fill;
+   for (size_t i = 0; i < words; i++)
+      data[i] = fill;
    _clean_cache_area(cb, sizeof(*cb));
+   _clean_cache_area(data, cb->length);
 }
 
 static void dma_start(dma_sink_t *s, uint32_t rate, uint32_t fill, uint32_t frames)
 {
    s->frames = (frames && frames <= AUDIO_DMA_FRAMES_MAX) ? frames : AUDIO_DMA_FRAMES;
+   /* block_period_us (below) stays in the producer's frames and rate:
+      the PWM's PWM_OSR packs more words into the same time */
    s->buffer_state = 0;
    dma_init_buffer(s, 0, fill);
    dma_init_buffer(s, 1, fill);
@@ -200,6 +217,34 @@ void audio_stop_dma(void)
 /* PWM sink (the Beeb pin / Pi jack)                                  */
 /* ------------------------------------------------------------------ */
 
+/* The PWM clock is PLLD / PWM_CLK_DIV (no fraction) = 71.4 MHz, and the
+   PWM runs at PWM_OSR = 4 times the producer's rate, each sample linearly
+   interpolated from the last (pwm_emit) and noise-shaped by a fourth-order
+   FIR (pwm_quant).  A 1 kHz M5000 tone at gain 10 on a 3B+ jack, A-weighted
+   THD+N for a loud / mid / quiet note (MEASURED 2026-11; the real Music
+   5000: 0.56 / 1.43 / 58 %):
+     /2, first-order, no OSR (shipped for years)   3.74 / 3.91 / 11.4 % (gain 16)
+     /12, first-order, no OSR                      0.67 / 3.63 / 36.5 %
+     /7, x4, this shaper                           0.81 / 1.24 / 12.9 %
+   The loud note's distortion was the pin's edge non-linearity, which grows
+   with the PWM clock: /4 and /6 at x4 measured worse on loud notes, /8
+   matched /7 but plays 1000 ppm sharp (its range rounds badly).  Dither,
+   second-order shaping, x2, and a MASH fractional divider for exact pitch
+   (about 6 dB more noise) all measured worse.  The price is levels - a range
+   of 381 at 46875 Hz - so producers must use more of int16 (the M5000's
+   DEFAULT_GAIN; docs/dev/m5000-audio-plan.md).  PLLD is 500 MHz on every Pi
+   this firmware runs on (not a Pi 4's). */
+#define PWM_PLLD_HZ 500000000u
+#define PWM_CLK_DIV 7u
+
+/* Q12 error-feedback taps: the noise transfer function is
+   1 - sum pwm_taps[k] z^-(k+1), the least A-weighted noise at 187.5 kHz.
+   From tools/pwm_shaper_design.py, which designed them for OSR 4 - rerun it
+   for any other, do not hand-edit. */
+#define PWM_SHAPER_TAPS 4
+static const int16_t pwm_taps[PWM_SHAPER_TAPS] = { 11038, -10645, 3747, -86 };
+_Static_assert(PWM_OSR == 4u, "pwm_taps[] is designed for 4x: rerun tools/pwm_shaper_design.py");
+
 static uint32_t audio_range;   // PWM full-scale count, 0 = PWM not running
 static uint32_t pwm_rate;
 static bool beeb_muted;        // last state set via rpi_audio_mute_beeb()
@@ -220,19 +265,20 @@ static void pwm_start(uint32_t samplerate, uint32_t frames)
    }
 
    pwm_frames = frames;
-   // hardcoded constant clock rate 500MHz
-   // Clock is divided by two to feed the PWM block ( 250MHz )
-   audio_range = 500000000 / (2 * samplerate) ;
-   pwm_rate = samplerate;
+   /* samplerate * PWM_OSR = PWM_PLLD_HZ / PWM_CLK_DIV / range.  Rounded,
+      not truncated: 46875 Hz plays -125 ppm flat (range 381; -107 ppm
+      MEASURED) where truncation would be 2500 ppm (4 cents) sharp. */
+   uint32_t pwm_hz = samplerate * PWM_OSR;
+   audio_range = (PWM_PLLD_HZ + PWM_CLK_DIV * pwm_hz / 2u) / (PWM_CLK_DIV * pwm_hz);
+   pwm_rate = samplerate;              /* the producer's: the OSR is internal */
 
    RPI_CLKBase->PWM_CTL = PM_PASSWORD | BCM2835_PWMCLK_CNTL_KILL;
    RPI_PWMBase->PWM_CONTROL = 0;
 
-   // samplerate = 500000000 / 2 / range
-
-   // Bits 0..11 Fractional Part Of Divisor = 0, Bits 12..23 Integer Part Of Divisor = 2
-
-   RPI_CLKBase->PWM_DIV = PM_PASSWORD | (0x2000);
+   // Bits 0..11 Fractional Part Of Divisor = 0, Bits 12..23 Integer Part Of Divisor
+   RPI_CLKBase->PWM_DIV = PM_PASSWORD | (PWM_CLK_DIV << 12);
+   /* the source first, then ENAB: the clock manager must not see both change at once */
+   RPI_CLKBase->PWM_CTL = PM_PASSWORD | BCM2835_PWMCLK_CNTL_PLLD;
    RPI_CLKBase->PWM_CTL = PM_PASSWORD | BCM2835_PWMCLK_CNTL_ENABLE | BCM2835_PWMCLK_CNTL_PLLD ;
 
    usleep(1);
@@ -253,19 +299,55 @@ static void pwm_start(uint32_t samplerate, uint32_t frames)
                               BCM2835_PWM0_USEFIFO | BCM2835_PWM0_ENABLE | BCM2735_PWMx_CLRF ;
 }
 
-// Scale [-32768..32767] onto [0..audio_range] centred at mid-rail, keeping
-// 16 fractional bits so the sub-step remainder can be fed back as dither
-// (the PWM range is only ~10 bits, so plain truncation is audibly coarse).
-static inline uint32_t pwm_pack(int32_t sample, int32_t *error)
-{
-   int32_t range = (int32_t)audio_range;
-   int32_t acc   = sample * range + (range << 15) + *error;
-   int32_t out   = acc >> 16;
+/* Shaper state of one PWM channel: the last four errors (Q14 counts) and
+   the last sample in, where the next interpolation starts. */
+typedef struct { int32_t e1, e2, e3, e4; int32_t prev; } pwm_shaper_t;
 
-   *error = acc - (out << 16);   // carry fractional part into the next sample
-   if (out < 0)          { out = 0;     *error = 0; }
-   else if (out > range) { out = range; *error = 0; }
+/* One value, scaled to 16.16 PWM counts, to a count: FIR error feedback,
+   Q12 taps on a Q14 error, rounding.  |error| <= 2^13 and the taps sum to
+   under 8.0 in magnitude, so the sum fits int32 with room.  The error is
+   bounded whatever the input, so the loop cannot run away; a clip resets
+   it all the same. */
+static inline uint32_t pwm_quant(int32_t v, int32_t range, pwm_shaper_t *st)
+{
+   v += (pwm_taps[0] * st->e1 + pwm_taps[1] * st->e2 +
+         pwm_taps[2] * st->e3 + pwm_taps[3] * st->e4) >> 10;
+   int32_t out = (v + 0x8000) >> 16;
+   st->e4 = st->e3;
+   st->e3 = st->e2;
+   st->e2 = st->e1;
+   st->e1 = (v - (out << 16)) >> 2;
+   if (out < 0)          { out = 0;     st->e1 = st->e2 = st->e3 = st->e4 = 0; }
+   else if (out > range) { out = range; st->e1 = st->e2 = st->e3 = st->e4 = 0; }
    return (uint32_t)out;
+}
+
+/* One producer sample [-32768..32767] into PWM_OSR PWM words at dst,
+   dst + 2, ... (one channel of the word pairs), on [0..audio_range]
+   centred at mid-rail; mirror also writes each to the word after (the
+   pin's mono feed in both slots).  The words step linearly from the
+   previous sample to this one, ending on it; the shaper runs on every
+   word.  The shaper state is read into a local once: dst is a uint32_t
+   store, which the compiler must otherwise assume can alias it, and
+   reload it on every word. */
+static void pwm_emit(int32_t sample, pwm_shaper_t *state, uint32_t *dst, bool mirror)
+{
+   pwm_shaper_t st = *state;
+   const int32_t range = (int32_t)audio_range;
+   const int32_t to = sample * range + (range << 15);
+   int32_t v = st.prev * range + (range << 15);
+   const int32_t step = ((sample - st.prev) * range) >> PWM_OSR_SHIFT;
+
+   st.prev = sample;
+   for (uint32_t k = 1u; k <= PWM_OSR; k++) {
+      v = (k == PWM_OSR) ? to : v + step;      /* exact on the sample */
+      uint32_t out = pwm_quant(v, range, &st);
+      dst[0] = out;
+      if (mirror)
+         dst[1] = out;
+      dst += 2;
+   }
+   *state = st;
 }
 
 void rpi_audio_mute_beeb(bool mute)
@@ -303,7 +385,7 @@ static uint32_t ring_wr, ring_rd;             /* monotonic frame counts */
 static const audio_producer_t *owner;
 static bool owner_mono;
 static bool mute_l, mute_r;
-static int32_t err_l, err_r;                  /* pwm_pack dither state */
+static pwm_shaper_t err_l, err_r;            /* pwm_emit shaper state */
 static uint32_t hdmi_rate;
 
 /* Which sink: PWM to the Beeb pin (default) or HDMI, driven directly
@@ -363,7 +445,7 @@ static void claim(const audio_producer_t *p)
    owner_mono = p->mono;
    audio_flush();
    mute_l = mute_r = false;
-   err_l = err_r = 0;
+   err_l = err_r = (pwm_shaper_t){ 0 };
    sink_select();
    uint32_t frames = p->dma_frames ? p->dma_frames : AUDIO_DMA_FRAMES;
    if (sink == SINK_HDMI) {
@@ -521,28 +603,25 @@ static inline uint32_t *pack_frame(const dma_sink_t *s, int32_t l, int32_t r, ui
       hdmi_audio_pack((int16_t)l, (int16_t)r, dst);
       return dst + 2;
    }
+   /* the PWM: PWM_OSR word pairs per frame */
    if (beeb_muted) {
       /* pin hi-Z: L/R separately, stereo on a Pi 3B+ jack */
-      *dst++ = pwm_pack(l, &err_l);
-      *dst++ = pwm_pack(r, &err_r);
-      return dst;
-   }
-   uint32_t w;
-   if (owner_mono || one_track) {
+      pwm_emit(l, &err_l, dst, false);
+      pwm_emit(r, &err_r, dst + 1, false);
+   } else if (owner_mono || one_track) {
       /* a mono producer (BeebSID), or one track copied to both slots
          above: the same full-scale sample in both, the pin takes it
          as-is, no summing */
-      w = pwm_pack(l, &err_l);
+      pwm_emit(l, &err_l, dst, true);
    } else {
       /* the Beeb pin (PWM1) is mono: it gets L+R, unhalved and saturated,
-         as the Music 5000 has always summed */
+         as the Music 5000 has always summed (summed before the
+         interpolator, so it interpolates the pin's own signal) */
       int32_t sum = l + r;
       if (sum > 32767) sum = 32767; else if (sum < -32768) sum = -32768;
-      w = pwm_pack(sum, &err_l);
+      pwm_emit(sum, &err_l, dst, true);
    }
-   *dst++ = w;
-   *dst++ = w;
-   return dst;
+   return dst + 2u * PWM_OSR;
 }
 
 static void pump(dma_sink_t *s, volatile const bool *abort);

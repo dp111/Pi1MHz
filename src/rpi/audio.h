@@ -7,9 +7,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-// PWM DMA buffer, in stereo frames (one frame = one PWM0 word + one PWM1
-// word). Must be a multiple of 2 frames (init code) and of 8 words (DMA
-// burst). Two buffers ring, so total runway is twice this.
+// DMA buffer, in the producer's stereo frames (one frame = two HDMI
+// subframes, or PWM_OSR PWM0 + PWM1 word pairs: the PWM runs oversampled,
+// see rpi/audio.c). Must be a multiple of 2 frames (init code) and of 8 words
+// (DMA burst). Two buffers ring, so total runway is twice this.
 //
 //   @48000Hz   256 frames = 5.33ms
 //   @46875Hz   224 frames = 4.78ms  (the Music 5000 updates every 10ms;

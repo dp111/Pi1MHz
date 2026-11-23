@@ -173,7 +173,7 @@ See [Sound](sound.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `M5000_Gain` | `3` | Music 5000 output gain. Add 1000 to the value to also switch off automatic scaling (which normally reduces gain if the output clips) - e.g. `M5000_Gain=1016` means gain 16, no auto-scaling. |
+| `M5000_Gain` | `5` | Music 5000 output gain. Add 1000 to the value to also switch off automatic scaling (which normally reduces gain if the output clips) - e.g. `M5000_Gain=1016` means gain 16, no auto-scaling. |
 | `M5000_Filter` | `off` | `hardware` adds the real Music 5000's output filter (worked out from its circuit), which makes the sound as mellow as the real unit; `off` leaves it unfiltered and brighter. |
 | `BeebSID_addr` | off | Set `0x20` to enable the SID chip at `&FC20`. Enabling BeebSID disables the Music 5000 - they share the audio output. |
 

@@ -24,10 +24,12 @@ the sound.
 ### Volume / gain
 
 ```
-M5000_Gain=3
+M5000_Gain=5
 ```
 
-The default gain is 3. Automatic scaling normally pulls the gain down
+The default gain is 5: the loudest Music 5000 tunes we measured then
+play just below full volume without clipping. Quieter music can take a
+higher gain. Automatic scaling normally pulls the gain down
 if the output clips; to fix the gain and switch auto-scaling off, add
 1000 to the value - for example `M5000_Gain=1016` means gain 16 with
 auto-scaling disabled.

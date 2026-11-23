@@ -117,7 +117,18 @@ Use https://wavedrom.com/editor.html
 #define INVERT(c)    (!!(CTL(c)&0x10))
 #define PAN(c)       (CTL(c)&0xf)
 
-#define DEFAULT_GAIN 3
+/* M5000_Gain when the config does not set it: the loudest real tunes'
+   peak, kept just below full scale.  Measured on 256 AMPLE tunes
+   (Amplinex 1-16, Ample Bytes Back/Cosmix) in the Beebium emulator's
+   Music 5000 model and scaled to this emulator by a reference tone
+   (MEASURED 2026-11-23): the loudest, ANDANTE, peaks at about -1 dBFS at
+   gain 5 (it would clip above 5.7); the median tune at about -10 dBFS.
+   Autorange still halves it on a clip.  Up from 3, which left a full note
+   at -32 dBFS: the PWM now has fewer levels (rpi/audio.c: PLLD/7, 4x
+   oversampled, 381 at 46875 Hz instead of 5333), and its noise shaping
+   makes up the rest.  This also sets the level of /audio.wav and M5000
+   recordings, which use the same gain. */
+#define DEFAULT_GAIN 5
 #define M5000_SAMPLE_RATE 46875   /* 6 MHz master clock / 128 */
 
 // These variables can be setup form the Pi1MHz.cfg file.
@@ -190,9 +201,14 @@ static void synth_reset(struct synth *s, uint8_t * ptr)
    mix at +/-(512*range) around mid-rail (full span 1024*range), so that
    AMPLITUDE maps to int16 full scale with
    K = 32768 * 65536 / (512 * range) = 2^22 / range,
-   referenced to the range the PWM has at 46875 Hz whatever sink is
-   active. (2^21 - "full scale was 1024*range" - halved the output by
-   confusing the span with the amplitude.) */
+   with range the 5333 the PWM had at 46875 Hz with its clock at PLLD/2
+   (M5000_S16_REF_RANGE).  That is now a fixed reference, NOT the live PWM
+   range: pwm_pack() maps int16 onto whatever range the PWM has, so the
+   PWM divisor changes the jack's resolution, not this level, and HDMI
+   sees the same level as the pin.  The level is M5000_Gain's alone.
+   (2^21 - "full scale was 1024*range" - halved the output by confusing
+   the span with the amplitude.) */
+#define M5000_S16_REF_RANGE (250000000 / M5000_SAMPLE_RATE)   /* 5333 */
 static int32_t M5000_s16_scale;
 
 /* .rate is set at init: the hardware's own 46875 Hz normally, or 48000
@@ -851,9 +867,10 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
    synth_reset(&m5000, &Pi1MHz->JIM_ram[0x3000]);
    synth_reset(&m3000, &Pi1MHz->JIM_ram[0x5000]);
 
-   /* The clip point stays referenced to the PWM range at the native
-      rate whatever rate the synth actually runs at */
-   M5000_s16_scale = (int32_t)((1 << 22) / (250000000 / M5000_SAMPLE_RATE));
+   /* The clip point stays referenced to the old PLLD/2 PWM range at the
+      native rate, whatever rate the synth runs at and whatever the PWM
+      divisor now is (see M5000_S16_REF_RANGE) */
+   M5000_s16_scale = (int32_t)((1 << 22) / M5000_S16_REF_RANGE);
    M5000_left_error = M5000_right_error = 0;
    if (audio_out_is_hdmi()) {
       m5000_producer.rate = 48000;
