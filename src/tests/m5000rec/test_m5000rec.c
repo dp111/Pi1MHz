@@ -54,6 +54,7 @@ int16_t *audio_write_ptr(const audio_producer_t *p, uint32_t *contig_frames)
 void audio_commit(uint32_t frames) { (void)frames; }
 static const audio_producer_t *audio_owner;   /* the synth renders from the "IRQ" */
 void audio_claim(const audio_producer_t *p) { audio_owner = p; }
+void audio_release(const audio_producer_t *p) { if (audio_owner == p) audio_owner = NULL; }
 bool audio_owner_is(const audio_producer_t *p) { return audio_owner == p; }
 bool audio_irq_parked(void) { return false; }
 void audio_irq_wake(void) { }

@@ -65,6 +65,12 @@ src/tests/hostadapter (with a control and mutation checks).  With the
 adapter's own interrupt enabled a transfer keeps the main-loop byte loop;
 no ADFS/VFS data phase runs that way (INFERRED from the ADFS source).
 
+Known limit (pre-release review, INFERRED, not fixed in V1.42): a synth
+parked in silence is woken from the main loop's M5000 poll, so a note that
+starts from full silence while a long SCSI command holds the main loop is
+late by the rest of that command (an ADFS 16 KB load is ~0.2 s).  Music
+already playing is not affected - a playing synth is never parked.
+
 ---
 
 # Music 5000 audio: IRQ-driven output, output filter, PWM clock

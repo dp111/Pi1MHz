@@ -430,7 +430,7 @@ void rpi_audio_mute_beeb(bool mute)
    beeb_muted = mute;
    RPI_SetGpioPinFunction(AUDIO_PIN, mute ? FS_INPUT : FS_ALT0);
    /* With the Beeb pin off, PWM0/PWM1 carry L/R apart (pack_frame): on a
-      Pi 3B/3B+ route them to the jack, GPIO 40/41 ALT0 - nothing else sets
+      Pi 3B/3B+/3A+ route them to the jack, GPIO 40/41 ALT0 - nothing else sets
       those, so the jack was silent.  Back to inputs when the pin has the
       sound again, as they were before. */
    if (board_jack_on_gpio40_41()) {
@@ -496,9 +496,6 @@ void audio_flush(void)
 
 static void claim(const audio_producer_t *p);
 
-/* Ownership and the sink are changed with IRQs masked (FIQ, the bus,
-   stays live): an IRQ-driven producer renders from the DMA interrupt and
-   must never see a half-switched owner, ring or sink. */
 /* The old owner is dropped and the interrupt unrouted with IRQs masked,
    so the IRQ never renders for a half-switched owner, ring or sink; the
    sink is then reconfigured with IRQs live - an HDMI start waits up to
@@ -521,7 +518,13 @@ static void claim(const audio_producer_t *p)
       memset(ring, 0, sizeof(ring));
       ring_zeroed = true;
    }
-   audio_flush();
+   /* Both ends of the ring back to 0, not just flushed: an IRQ-driven
+      producer renders one DMA block at a time and the ring holds a whole
+      number of them, so a block never straddles the wrap.  A previous
+      producer can leave ring_wr anywhere (a 44.1 kHz video, a short read),
+      and from there every wrap would cut one render short - a block not
+      filled, a stale one replayed, a click every RING_FRAMES. */
+   ring_rd = ring_wr = 0;
    mute_l = mute_r = false;
    err_l = err_r = (pwm_shaper_t){ 0 };
    sink_select();

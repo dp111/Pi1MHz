@@ -612,11 +612,9 @@ static bool hd_wait_ack(void)
 // Keep the audio DMA fed during a multi-sector transfer, which holds the
 // main loop far longer than its runway. This is for the video player, whose
 // ring holds hundreds of ms (Domesday reads the disc constantly while
-// playing); the synths keep only one block of lead and are allowed to
-// glitch during disc access. Called by the SCSI layer BETWEEN sectors only:
-// ADFS tolerates a pause there (the SD card is already read there), but a
-// pause between the bytes of a sector loses the host - the 6502 loop
-// assumes a controller that always keeps up, and hangs.
+// playing).  The Music 5000 renders from the audio DMA interrupt and needs
+// none of this.  Called by the SCSI layer between sectors; within a block
+// the FIQ moves the bytes (hd_fiq_transfer), so a pause here costs nothing.
 void hd_audio_service(void)
 {
 #ifdef DEBUG

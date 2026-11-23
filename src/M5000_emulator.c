@@ -949,6 +949,7 @@ void M5000_emulator_init(uint8_t instance, uint8_t address)
    /* Audio_out=hdmi with no HDMI audio (DVI, no display): the claim fell
       back to the Beeb pin, which the setup above did not plan for */
    if (m5000_producer.rate == 48000 && !audio_out_is_hdmi()) {
+      audio_release(&m5000_producer);   /* no render while the setup changes under it */
       m5000_output_setup();
       audio_claim(&m5000_producer);
    }
