@@ -596,6 +596,21 @@ void hd_audio_service(void)
 #endif
 }
 
+// BeebSCSI's cli()/sei() around each sector's byte loop (cpuspecific.h): the
+// audio DMA interrupt must not render between two bytes - ADFS's 6502 loop
+// reads each ~5 us after its ACK without checking REQ, and a pause there
+// hangs it.  Only that interrupt: a render is tens of us, the other IRQ
+// sources are short, and the UART's must not lose serial bytes.
+void hd_transfer_begin(void)
+{
+   audio_irq_hold();
+}
+
+void hd_transfer_end(void)
+{
+   audio_irq_release();
+}
+
 // Databus manipulation functions -------------------------------------------------------
 
 // Read a byte from the databus (directly)

@@ -7,13 +7,19 @@
 #define pgm_read_word *
 #define PSTR
 /* The AVR original turned interrupts off while it moved a sector's bytes.
-   The Pi needs the same: the IRQ (an IRQ-driven synth, the VDU drain) must
-   not land between the bytes of a sector, because ADFS ACKs each within
-   ~5 us and a pause there hangs it (harddisc_emulator.c, hd_wait_ack).
-   IRQ only: FIQ is the 1 MHz bus itself.  Host tests: no-ops. */
+   The Pi needs the audio DMA interrupt off there: an IRQ-driven synth render
+   landing between the bytes of a sector hangs ADFS, which takes each byte
+   ~5 us after its ACK without looking at REQ (harddisc_emulator.c,
+   hd_transfer_begin).  Everything else - FIQ (the bus), UART, vsync, USB -
+   stays live, so serial bytes are not lost.  Host tests: no-ops. */
 #if defined(__arm__)
-#define cli() __asm volatile ("cpsid i" ::: "memory")
-#define sei() __asm volatile ("cpsie i" ::: "memory")
+#ifndef HD_TRANSFER_DECLARED
+#define HD_TRANSFER_DECLARED
+void hd_transfer_begin(void);
+void hd_transfer_end(void);
+#endif
+#define cli() hd_transfer_begin()
+#define sei() hd_transfer_end()
 #else
 #define sei()
 #define cli()

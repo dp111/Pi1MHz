@@ -507,10 +507,7 @@ static void Pi1MHzBus_read_Status(unsigned int gpio)
 // cppcheck-suppress unusedFunction
 void IRQHandler_main(void) {
    _data_memory_barrier();
-
-   /* First: an IRQ-driven synth renders its next block from here, and the
-      DMA is already playing the last one it had. */
-   audio_irq_service();
+   const uint32_t pending_1 = RPI_GetIrqController()->IRQ_pending_1;
 
    /* nRST fell: hand the SCSI side back to BUS FREE now, not whenever the
       poll loop next comes round to noticing the reset. */
@@ -529,7 +526,7 @@ void IRQHandler_main(void) {
    }
 
    // Check for USB IRQ (IRQ #9 in Enable_IRQs_1)
-   if (RPI_GetIrqController()->IRQ_pending_1 & (1 << 9)) {
+   if (pending_1 & (1 << 9)) {
       /* Host mode is polled from the main loop (usb.c) and never raises it. */
       if (!usb_is_host())
          tud_int_handler(0);
@@ -543,6 +540,11 @@ void IRQHandler_main(void) {
       screen_plane_commit();      /* last: the flash tick only marks plane 1;
                                      the flip writes its pointers itself */
    }
+   /* After the vsync work, which must land in the blanking: an IRQ-driven
+      synth renders its next block here, on its own DMA interrupt only, while
+      the DMA plays the last one it had.  Before the VDU drain, which can be
+      long. */
+   audio_irq_service(pending_1);
    // Periodically also process the VDU Queue
    fb_process_vdu_queue();
 

@@ -193,11 +193,13 @@ static void dma_stop(dma_sink_t *s)
 /* The ARM IRQ line of the active sink's DMA channel only: the PWM block
    runs even when HDMI has the sound (see audio_claim), and its interrupts
    would otherwise arrive for a sink nobody is filling. */
+static volatile bool irq_held;        /* audio_irq_hold(): a SCSI transfer is moving bytes */
+
 static void dma_irq_route(const dma_sink_t *on)
 {
    rpi_irq_controller_t *ic = RPI_GetIrqController();
    ic->Disable_IRQs_1 = (1u << (16u + pwm_sink.chan_no)) | (1u << (16u + hdmi_sink.chan_no));
-   if (on)
+   if (on && !irq_held)
       ic->Enable_IRQs_1 = 1u << (16u + on->chan_no);
 }
 
@@ -636,19 +638,22 @@ void audio_pump_until(volatile const bool *abort)
    pump(active, abort);
 }
 
-void audio_irq_service(void)
+void audio_irq_service(uint32_t irq_pending_1)
 {
-   /* Acknowledge both sinks (the PWM block runs under HDMI too); writing
-      DMA_CS_RUN with INT keeps the channel going. */
-   if (pwm_sink.chan->CS & BCM2708_DMA_INT)
-      pwm_sink.chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;
-   if (hdmi_sink.chan->CS & BCM2708_DMA_INT)
-      hdmi_sink.chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;
+   /* Only on the active sink's own block interrupt: every other IRQ source
+      (USB, UART, vsync) would otherwise run the render too.  The other
+      sink's INT is left set - its line is off (dma_irq_route), and a parked
+      or held sink's pending INT is what makes it render the moment its
+      line comes back on. */
+   dma_sink_t *s = active;
+   if (!s || !(irq_pending_1 & (1u << (16u + s->chan_no))) || irq_parked || irq_held)
+      return;
+   s->chan->CS = DMA_CS_RUN | BCM2708_DMA_INT;   /* acknowledge; RUN keeps it going */
 
    const audio_producer_t *o = owner;
-   if (active && o && o->render && !irq_parked) {
+   if (o && o->render) {
       bool sounding = o->render();
-      pump(active, NULL);
+      pump(s, NULL);
       /* Two silent blocks fill both DMA buffers with silence, which the
          DMA then replays by itself: the interrupt can stop until the
          producer wakes it (an idle synth then costs no IRQs at all). */
@@ -658,6 +663,31 @@ void audio_irq_service(void)
          dma_irq_route(NULL);
       }
    }
+}
+
+/* The SCSI layer's byte loops: a render landing between two bytes of a
+   sector hangs ADFS, whose 6502 loop takes each byte ~5 us after its ACK
+   without looking at REQ.  So the audio DMA interrupt - and only that one:
+   UART, vsync and USB stay live - is off while bytes move.  The synth
+   underruns meanwhile, as the real unit's sequencer stops for disc access.
+   Not nested; release is idempotent (the error paths call it twice). */
+void audio_irq_hold(void)
+{
+   unsigned int cpsr = _disable_irq_cspr();
+   irq_held = true;
+   dma_irq_route(NULL);
+   _set_interrupts(cpsr);
+}
+
+void audio_irq_release(void)
+{
+   unsigned int cpsr = _disable_irq_cspr();
+   if (irq_held) {
+      irq_held = false;
+      if (active && !irq_parked)
+         dma_irq_route(active);       /* a block finished meanwhile: renders at once */
+   }
+   _set_interrupts(cpsr);
 }
 
 void audio_irq_wake(void)

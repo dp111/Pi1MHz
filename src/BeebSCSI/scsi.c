@@ -3318,8 +3318,8 @@ static uint8_t scsiBeebScsiFatPath(void)
    scsiInformationTransferPhase(ITPHASE_DATAOUT);
 
    // Transfer a single block (the path) from the host
-   // Note: cli()/sei() are empty on the Pi (cpuspecific.h) - the bracket is
-   // the AVR original's, and disables nothing here
+   // Note: cli()/sei() hold only the audio DMA interrupt on the Pi
+   // (cpuspecific.h)
    if (debugFlag_scsiCommands) debugString_P(PSTR("SCSI Commands: Transferring FAT path buffer from the host...\r\n"));
    cli();
    DEBUG_bytesTransferred(hostadapterPerformWriteDMA(Buffer));

@@ -189,9 +189,14 @@ typedef struct {
 /* Become the producer. Supersedes whoever held it: their audio_write_ptr()
    returns NULL from now on. Re-programs the sink if the rate changed. */
 void audio_claim(const audio_producer_t *p);
-/* From IRQHandler_main: acknowledge the sinks' DMA block interrupts and,
-   for an IRQ-driven owner (render set), render and pack the next block. */
-void audio_irq_service(void);
+/* From IRQHandler_main, with IRQ_pending_1: on the active sink's DMA block
+   interrupt, acknowledge it and, for an IRQ-driven owner (render set),
+   render and pack the next block. */
+void audio_irq_service(uint32_t irq_pending_1);
+/* Keep the audio DMA interrupt off while the SCSI layer moves a sector's
+   bytes (BeebSCSI cli()/sei()).  Main loop. */
+void audio_irq_hold(void);
+void audio_irq_release(void);
 /* An IRQ-driven producer about to sound again: restart its interrupt if
    silence parked it.  Main loop; cheap when not parked. */
 void audio_irq_wake(void);
