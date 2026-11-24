@@ -698,11 +698,13 @@ ORG &FD00
   LDA #SH_PG_MORE : LDY #LO(sh27_again-1)
   JMP &FDF7
 .notin
+  ASL atreset               ; C = the reset entry: a page switch keeps C, and
+                            ; this page's bytes do not outlive one (each select
+                            ; copies the page in fresh), so page 50 carries it
   LDA #SH_PG_MORE : LDY #LO(sh27_below-1)   ; the hooks' page below OSHWM already? (page 50)
   JMP &FDF7
-.*sh2_take                  ; no: take two pages
-  BIT atreset               ; at a reset: BASIC comes in after, at the new PAGE
-  BMI raise
+.*sh2_take                  ; no: take two pages (C = the reset entry, from page 50)
+  BCS raise                 ; at a reset: BASIC comes in after, at the new PAGE
   LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
   TXA                       ; a Tube: the language is not in this memory
   BNE raise
@@ -718,8 +720,10 @@ ORG &FD00
   LDA #131 : JSR OSBYTE     ; Y = OSHWM's page
   CPY &18                   ; BASIC's PAGE
   BEQ atpage
-  BCC raise                 ; PAGE above it: BASIC is not in that page
-  LDX #sh27_msg_prog-sh27_msgs        ; below it: not a BASIC this can follow
+  INY                       ; PAGE above both pages: BASIC is not in them (at
+  CPY &18                   ; OSHWM+1 the parser would land on the program)
+  BCC raise
+  LDX #sh27_msg_prog-sh27_msgs        ; else not a BASIC this can follow
   JMP refuse
 .atpage
   STY prog+2
@@ -1702,6 +1706,7 @@ ORG &FD00
 ORG &FD00
     PAGERTS
 .*sh27_below               ; a soft BREAK keeps OSHWM but puts the vectors
+    ROR hwm                 ; bit 7 = C, page 2's reset entry, for .take
     LDA #131 : JSR OSBYTE   ; back (MEASURED, Master): two pages below OSHWM is
     DEY : DEY               ; then still the hooks' (their signature at +5).
     STY sig27+2             ; Take it again - no raise, BASIC untouched -
@@ -1722,6 +1727,7 @@ ORG &FD00
     LDA #SH_PG_HOOKS : LDY #LO(sh25_copy-1)
     JMP &FDF7
 .take
+    ASL hwm                 ; C = the reset entry again, for page 2
     LDA #2 : LDY #LO(sh2_take-1)
     JMP &FDF7
 .sig27text EQUS "PiS"
@@ -1749,8 +1755,8 @@ ORG &FD00
 .hwm EQUB 0
 .pg  EQUB 0
 .*sh27_msgs
-.*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
-.*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0
+.*sh27_msg_prog   EQUS "Program in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
+.*sh27_msg_lang   EQUS "Helper 2 needs BASIC as language: or use helper 24", 13, 0
     PRINT "page 50 (helper 2) spare bytes:", &FDF7-P%
     PAGESWITCHORG
     PAGESWITCH
