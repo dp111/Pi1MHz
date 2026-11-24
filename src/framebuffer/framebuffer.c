@@ -678,6 +678,7 @@ static void edit_cursor_right(void) {
 
 static void text_area_scroll(scroll_dir_t dir) {
    int tmp = disable_cursors();
+   fb_text_scrolled(screen, &t_window, dir);   // the CRTC start, before the pixels move
    screen->scroll(screen, &t_window, c_bg_col, dir);
    if (tmp) {
       enable_cursors();
@@ -1161,6 +1162,7 @@ static void vdu23_7(const uint8_t *buf) {
 
    // Scroll
    int tmp = disable_cursors();
+   fb_text_scrolled(screen, &window, dir);   // the CRTC start, before the pixels move
    screen->scroll(screen, &window, c_bg_col, dir);
    if (tmp) {
       enable_cursors();
@@ -1763,12 +1765,12 @@ static void vdu_20(const uint8_t *buf) {
 static void vdu_22(const uint8_t *buf) {
    vdu_enabled = true; // a mode change always re-enables the VDU drivers
    uint8_t mode = buf[1] & 0x7F; // Map MODE 128 to MODE 0, etc
-   // ... and bit 7, or OSBYTE 114, makes it a shadow one; a MODE puts OSBYTE
-   // 112 and 113 back to "as the MODE" (shadow_live)
-   shadow_mode = (buf[1] & 0x80) || shadow_v114 == 0;
-   shadow_v112 = shadow_v113 = 0;
    screen_mode_t *new_screen = get_screen_mode(mode);
    if (new_screen != NULL) {
+      // bit 7, or OSBYTE 114, makes it a shadow one; a MODE puts OSBYTE 112
+      // and 113 back to "as the MODE" (shadow_live)
+      shadow_mode = (buf[1] & 0x80) || shadow_v114 == 0;
+      shadow_v112 = shadow_v113 = 0;
       change_mode(new_screen);
    } else {
       fb_writes_literal("Unsupported screen mode!\r\n");
@@ -2251,7 +2253,12 @@ void fb_process_vdu_queue(void) {
          // not executed. VDU 6 re-enables; VDU 22 (mode) does too so that a
          // Beeb BREAK (whose driver re-sends the mode) always recovers the
          // display - the disable state lives here, not in the Beeb's OS.
-         const bool execute = vdu_enabled || vdu_queue[rp] == 6 || vdu_queue[rp] == 22;
+         // Helper 2's reports are not VDU output: an OSBYTE 113 or a
+         // *SRREAD under VDU 21 still changes the Beeb's screens.
+         const bool report = vdu_queue[rp] == 23 && vdu_queue[rp + 1] == 0
+                          && (vdu_queue[rp + 2] == SHADOW_REPORT_START
+                              || vdu_queue[rp + 2] == SHADOW_REPORT_NEXT);
+         const bool execute = vdu_enabled || vdu_queue[rp] == 6 || vdu_queue[rp] == 22 || report;
          if (vdu_log != NULL) {
             vdu_log_t *e = &vdu_log[vdu_log_count % VDU_LOG_ENTRIES];
             e->ms = RPI_GetSystemTime() / 1000u;

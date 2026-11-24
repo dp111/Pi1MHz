@@ -45,6 +45,8 @@ uint32_t bbc_screen_encode(const uint8_t *buf, uint32_t pitch, const bbc_screen_
 uint16_t bbc_screen_size(int mode);
 uint16_t bbc_screen_row_bytes(int mode);
 uint16_t bbc_screen_tail_size(int mode);
+/* a character cell's bytes: a hardware scroll left or right moves the start by this */
+uint16_t bbc_screen_char_bytes(int mode);
 #define BBC_SCREEN_TAIL_MAX 384u
 
 /* The CRTC start moves by delta bytes (a hardware scroll: +/- a row; CLS or a

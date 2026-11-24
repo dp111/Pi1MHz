@@ -989,11 +989,6 @@ void default_scroll_screen(screen_mode_t *screen, const t_clip_window_t *text_wi
    // Convert text window to screen graphics coordinates (0,0 = bottom left)
    to_rectangle(screen, text_window, &r);
    rectangle_t blank = r;
-   if ((dir == SCROLL_UP || dir == SCROLL_DOWN) && is_full_screen(screen, &r) && shadow_capable(screen)) {
-      /* the Beeb scrolls a full-screen text window in hardware: the start moves a row */
-      const int32_t row = (int32_t)bbc_screen_row_bytes(screen->mode_num);
-      fb_start_move(screen, dir == SCROLL_UP ? row : -row);
-   }
    if (dir == SCROLL_UP && is_full_screen(screen, &r)) {
       // Scroll the screen upwards one row, and clear the bottom text line to the background colour
 #if 0 /* Dead (review 2026-10-06 V10): the bottom line is blanked a pixel at
@@ -1558,9 +1553,10 @@ static void fb_start_move(const screen_mode_t *screen, int32_t delta)
    const int32_t size = (int32_t)bbc_screen_size(mode);
    if (fb_buf[1] != NULL && fb_buf1_screen == screen) {
       const unsigned other = fb_draw ^ 1u;
-      if (bbc_screen_tail_size(mode) == 0)
-         rotate_lines(fb_buf[other], screen, (int)(delta / (int32_t)bbc_screen_row_bytes(mode)) * 8);
-      else
+      const int32_t row = (int32_t)bbc_screen_row_bytes(mode);
+      if (bbc_screen_tail_size(mode) == 0 && delta % row == 0)
+         rotate_lines(fb_buf[other], screen, (int)(delta / row) * 8);
+      else      /* a tail, or a character across (VDU 23,7 left/right) */
          bbc_screen_move_start(fb_buf[other], (uint32_t)screen->pitch, mode, delta, fb_tail[other]);
    }
    /* the drawn screen's tail too, shadow or not: a *SRWRITE of it saves those
@@ -1568,6 +1564,25 @@ static void fb_start_move(const screen_mode_t *screen, int32_t delta)
    if (bbc_screen_tail_size(mode) != 0)
       bbc_screen_move_tail(fb_buf[fb_draw], (uint32_t)screen->pitch, mode, delta, fb_tail[fb_draw]);
    fb_start_off = (uint32_t)((((int32_t)fb_start_off + delta) % size + size) % size);
+}
+
+void fb_text_scrolled(const screen_mode_t *screen, const t_clip_window_t *text_window, scroll_dir_t dir)
+{
+   rectangle_t r;
+   to_rectangle(screen, text_window, &r);
+   if (!is_full_screen(screen, &r) || !shadow_capable(screen))
+      return;
+   /* The Beeb scrolls a full-screen text window in hardware: the start moves
+      a row up or down, or (VDU 23,7) a character left or right - 8 lines of
+      a character's bytes (MEASURED, MOS 3.20: src/tests/bbcscreen s13, s14) */
+   const int32_t row = (int32_t)bbc_screen_row_bytes(screen->mode_num);
+   const int32_t chr = (int32_t)bbc_screen_char_bytes(screen->mode_num);
+   switch (dir) {
+   case SCROLL_UP:    fb_start_move(screen,  row); break;
+   case SCROLL_DOWN:  fb_start_move(screen, -row); break;
+   case SCROLL_LEFT:  fb_start_move(screen,  chr); break;
+   case SCROLL_RIGHT: fb_start_move(screen, -chr); break;
+   }
 }
 
 void fb_text_cleared(const screen_mode_t *screen, const t_clip_window_t *text_window)

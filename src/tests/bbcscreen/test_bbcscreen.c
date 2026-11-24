@@ -136,7 +136,42 @@ static void mirror_unit(void)
    CLI("SRX. 1 2 3");
    CLI("SRREAD 3000 +10 8000 4");
    CHECK(swr_mirror_stale() == 0, "*SRDATA, other commands and other ROMs' SR... ones change nothing (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("SRWRITE 3000 +10 8000 4");
+   CLI("SRREAD 3010 3000 8000 4");     /* end below start: 2^32 - &10 bytes */
+   CLI("SRREAD 3000 +FFFFFFFF 8000 4");
+   CHECK(swr_mirror_stale() < 0x8000u, "a huge *SRREAD length stops at the bank's end (%u stale)", swr_mirror_stale());
 #undef CLI
+}
+
+/* bbc_screen_move_start's one-row fast path against its whole-ring path
+   (the same move asked for as a row plus the screen's size), on random
+   screens and tails, both ways, in every mode */
+static void move_fast_vs_ring(void)
+{
+   static uint8_t a[256 * 640], b[256 * 640];
+   uint8_t ta[BBC_SCREEN_TAIL_MAX], tb[BBC_SCREEN_TAIL_MAX];
+   srand(114);
+   for (int mode = 0; mode <= 6; mode++) {
+      unsigned bad = 0;
+      const int32_t row = (int32_t)bbc_screen_row_bytes(mode), size = (int32_t)bbc_screen_size(mode);
+      for (int rep = 0; rep < 4; rep++) {
+         /* a screen as the codec makes them: decoded from random bytes */
+         static uint8_t bytes[0x5000];
+         for (unsigned i = 0; i < sizeof bytes; i++) bytes[i] = (uint8_t)rand();
+         memset(a, 0, sizeof a);
+         const bbc_screen_geom_t g = { (uint8_t)mode, bbc_screen_base(mode) };
+         bbc_screen_decode(a, 640, &g, bbc_screen_base(mode), bytes, (uint32_t)size);
+         for (unsigned i = 0; i < sizeof ta; i++) ta[i] = (uint8_t)rand();
+         memcpy(b, a, sizeof a);
+         memcpy(tb, ta, sizeof ta);
+         const int32_t d = (rep & 1) ? row : -row;
+         bbc_screen_move_start(a, 640, mode, d, ta);           /* the fast path */
+         bbc_screen_move_start(b, 640, mode, d + size, tb);    /* the ring path */
+         bad += (unsigned)(memcmp(a, b, sizeof a) != 0) + (unsigned)(memcmp(ta, tb, bbc_screen_tail_size(mode)) != 0);
+      }
+      CHECK(bad == 0, "one-row move = whole-ring move, MODE %d, up and down: %u differ", mode, bad);
+   }
 }
 
 static void round_trip(void)
@@ -172,6 +207,7 @@ int main(int argc, char **argv)
    for (int i = 2; i < argc; i++)
       golden_case(argv[1], argv[i]);
    mirror_unit();
+   move_fast_vs_ring();
    round_trip();
    printf("%d failed\n", fails);
    return fails != 0;

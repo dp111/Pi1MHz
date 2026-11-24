@@ -1617,7 +1617,10 @@ ORG &FD00
     DEY
     BPL hook
     PLP
-.*sh26_again                ; X = the hooks' page (from helper 2 when they are in)
+    JMP sh26_state
+.*sh26_again                ; X = the hooks' page (page 27, when they are in already):
+    STX tp                  ; the switch to helper 24 below copies PAGESWITCH there
+.sh26_state
     LDA #114 : LDX #0 : JSR OSBYTE   ; the next MODE's shadow flag: these two
     LDA #114 : JSR OSBYTE            ; calls put it back (it returns the old,
                                      ; MEASURED), and the hook tells the Pi both

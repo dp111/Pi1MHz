@@ -130,6 +130,11 @@ uint16_t bbc_screen_row_bytes(int mode)
    return layout[mode].row_bytes;
 }
 
+uint16_t bbc_screen_char_bytes(int mode)
+{
+   return (uint16_t)(8u * (8u / layout[mode].ppb));   /* 8 lines of an 8-pixel cell */
+}
+
 uint16_t bbc_screen_tail_size(int mode)
 {
    const bbc_mode_layout_t *l = &layout[mode];
@@ -145,10 +150,49 @@ static uint32_t ring_offset(const bbc_mode_layout_t *l, int32_t delta)
 
 /* Both work relative to the start: the picture's top left is taken to be at
    the base, so offset o from the start is address base + o. */
+/* A move of exactly one row, the one a scroll makes: the picture shifts a
+   character row and only one row's bytes go through the codec, where the
+   whole-ring path below does them all (MODE 3: ~200 us on a desktop, too
+   much for each scroll inside the IRQ).  Offsets are from the old start;
+   P = the picture's bytes, T = the tail's, R = a row's.
+   Up:   new rows 0..n-2 = old rows 1..n-1; the new last row = the old tail
+         then old row 0's bytes 0..R-T-1; the new tail = old row 0's R-T..R-1.
+   Down: new rows 1..n-1 = old rows 0..n-2; the new row 0 = the old last
+         row's bytes T..R-1 then the old tail; the new tail = its bytes 0..T-1. */
+static void move_one_row(uint8_t *buf, uint32_t pitch, int mode, bool up, uint8_t *tail)
+{
+   const bbc_mode_layout_t *l = &layout[mode];
+   const uint16_t base = bbc_screen_base(mode);
+   const uint32_t R = l->row_bytes, T = (uint32_t)l->size - (uint32_t)l->rows * R;
+   const uint32_t row_px = (uint32_t)l->lines * pitch;           /* a character row of pixels */
+   const uint32_t pic_px = (uint32_t)l->rows * row_px;
+   static uint8_t edge[640], fresh[640];
+   bbc_screen_geom_t g = { (uint8_t)mode, base };                /* start at the base: relative */
+   const uint16_t edge_row = up ? 0u : (uint16_t)((l->rows - 1u) * R);
+   bbc_screen_encode(buf, pitch, &g, (uint16_t)(base + edge_row), edge, R);
+   if (up) {
+      memmove(buf, buf + row_px, pic_px - row_px);
+      memcpy(fresh, tail, T);
+      memcpy(fresh + T, edge, R - T);
+      memcpy(tail, edge + (R - T), T);
+      bbc_screen_decode(buf, pitch, &g, (uint16_t)(base + (l->rows - 1u) * R), fresh, R);
+   } else {
+      memmove(buf + row_px, buf, pic_px - row_px);
+      memcpy(fresh, edge + T, R - T);
+      memcpy(fresh + (R - T), tail, T);
+      memcpy(tail, edge, T);
+      bbc_screen_decode(buf, pitch, &g, base, fresh, R);
+   }
+}
+
 void bbc_screen_move_start(uint8_t *buf, uint32_t pitch, int mode, int32_t delta, uint8_t *tail)
 {
    if (!bbc_screen_supported(mode))
       return;
+   if (delta == (int32_t)layout[mode].row_bytes || delta == -(int32_t)layout[mode].row_bytes) {
+      move_one_row(buf, pitch, mode, delta > 0, tail);
+      return;
+   }
    const bbc_mode_layout_t *l = &layout[mode];
    const uint16_t base = bbc_screen_base(mode);
    const uint32_t pic = (uint32_t)l->rows * l->row_bytes;

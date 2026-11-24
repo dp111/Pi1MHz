@@ -108,6 +108,20 @@ CASES = {
 20 PRINT TAB(0,0)"TOP OF SHADOW";TAB(0,30)"ROW 30 OF SHADOW":MOVE 0,0:DRAW 1279,1023:END
 30 FOR I%=1 TO 40:PRINT "MAIN LINE ";I%:NEXT:END
 ''', ["*FX113,1", "*FX112,1", "GOTO 30", "*FX113,2"]),
+ # OSBYTE 113/112 made while VDU 21 has the drivers off: the Beeb's screens
+ # still switch, so the Pi must act on the reports
+ "h5_vdu21_osbyte": r'''
+10 VDU 22,129
+20 PRINT "SHADOW":MOVE 0,0:DRAW 1279,1023
+30 *FX112,1
+40 PRINT "MAIN":MOVE 0,1023:DRAW 1279,0
+50 VDU 21
+60 *FX113,1
+70 *FX112,2
+80 VDU 6
+90 PRINT "BACK IN SHADOW"
+100 REPEAT UNTIL FALSE
+''',
  # G3 on the bench: draw the shadow screen, show and draw main, scroll it 40
  # lines (the hidden shadow screen turns over), then show shadow again
  "h3_hidden_scroll": r'''

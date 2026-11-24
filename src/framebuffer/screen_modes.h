@@ -197,6 +197,11 @@ void fb_screens_restore(screen_mode_t *screen);
    which on the Beeb clears all the screen memory and puts the CRTC start back
    to the base - the screen not drawn into moves back with it */
 void fb_text_cleared(const screen_mode_t *screen, const t_clip_window_t *text_window);
+/* VDU is about to scroll the text window (before it does: the screen's bytes
+   off the picture are taken from it as it is): a full-screen one is a
+   hardware scroll on the Beeb, which moves the CRTC start a row - the screen
+   not drawn into turns over with it */
+void fb_text_scrolled(const screen_mode_t *screen, const t_clip_window_t *text_window, scroll_dir_t dir);
 
 int32_t fb_read_mode_variable(mode_variable_t v, const screen_mode_t *screen);
 

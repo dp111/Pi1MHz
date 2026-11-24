@@ -75,16 +75,24 @@ static void host_to_swr(screen_mode_t *screen, uint32_t host, bool io, int which
 }
 
 /* SWR -> host bytes.  Known bytes landing in a screen go into it; unknown
-   ones are counted - that screen wants a resync. */
+   ones are counted - that screen wants a resync.  At most a bank's worth
+   (a copy stops at its end), whatever length the command gave: a huge one
+   must not hold the VDU drain. */
 static void swr_to_host(screen_mode_t *screen, uint32_t host, bool io, int which,
                         uint32_t bank, uint32_t sw, uint32_t len)
 {
    if (!io || bank >= SWR_BANKS)
       return;
+   if (sw < SWR_BASE || sw >= SWR_BASE + SWR_BANK_SIZE) {
+      stale++;                             /* not a copy the Pi can follow */
+      return;
+   }
    for (uint32_t i = 0; i < len; i++) {
       uint16_t a = (uint16_t)(host + i);
       uint32_t off = sw - SWR_BASE + i;
-      if (sw < SWR_BASE || off >= SWR_BANK_SIZE || !is_known(bank, off)) {
+      if (off >= SWR_BANK_SIZE)
+         break;                            /* cut off at the bank's end, as writes are */
+      if (!is_known(bank, off)) {
          uint8_t dummy;
          if (fb_screen_get(screen, which, a, &dummy) || which == 1)
             stale++;                       /* a screen byte the Pi cannot know */
