@@ -1,10 +1,11 @@
-STATUS (2026-11-23): Pi side IN PROGRESS on branch shadow-screens (worktree
-../Pi1MHz-shadow).  S1, S2 and S4 are answered on emulators - see "Emulator
-results" below, which supersede the INFERRED claims they cover.  S5 needs the
-Pi's FRED registers (hardware, or a Beebium extension).  Owner decisions:
-raise PAGE (2026-11-22); the new shadow-aware redirector becomes helper 2 and
-today's redirector moves to a higher helper number for anyone who does not
-want PAGE raised (2026-11-23).  Earlier status (2026-11-22): PLAN ONLY.
+STATUS (2026-11-24): BUILT on branch shadow-screens (worktree
+../Pi1MHz-shadow), host-tested against the MOS 3.20 ROM and HW-tested on a
+Master (with and without a Tube) - see "As built" below, which supersedes
+sections 1-5 where they differ (the push, the chunked records and the
+23,0,254 state command were replaced).  Not yet: Domesday D1/D2 (owner to
+drive), MODE 7 shadow (G5).  The start-up copy stays the character copy
+(owner, 2026-11-24: called from boot nearly always).  Earlier statuses:
+IN PROGRESS (2026-11-23), PLAN ONLY (2026-11-22).
 Every claim about the Master's MOS below is INFERRED unless marked MEASURED.
 Trigger: the Domesday session's trace,
 `/mnt/e/domsday_scratch/natfiles/pi1mhz_screen_copy_note.md` (from disassembly,
@@ -79,13 +80,46 @@ machine; all now golden cases in src/tests/bbcscreen):**
   bytes more, off the picture; a scroll brings them into view, and a
   *SRWRITE of the screen saves them.
 
-## Status (2026-11-23)
+## As built (2026-11-24)
 
-Pi side built and host-tested against the ROM (src/tests/bbcscreen, 28
-cases): the codec (bbcscreen.c), two buffers + the state report (VDU
-23,0,254) + the CRTC start (screen_modes.c), the SWR mirror (swrmirror.c)
-fed by VDU 23,0,253 records.  Not yet: the 6502 page (helper 2), the helper
-renumbering, the resync, hardware.
+**Pi** (src/framebuffer):
+- bbcscreen.c: screen bytes <-> the overlay's pixels for MODEs 0-6, and the
+  CRTC start moves (bbc_screen_move_start/move_tail) for MODEs 3/6, whose
+  screen memory has 384/192 bytes off the picture.
+- screen_modes.c: fb = the draw buffer; fb_buf[0] main, fb_buf[1] shadow made
+  on demand (MODEs 0-6); the display switch is a deferred y_ptr write
+  (screen_set_RGB_buffer, through plane_mark).  The CRTC start is tracked:
+  a full-screen text scroll moves it a row, a full-screen CLS or a MODE puts
+  it back; the screen not drawn into moves with it.  fb_screen_get/put give
+  screen memory as bytes (pixels + tail).  A MODE that re-makes the buffers
+  puts back the screen it does not draw into (fb_screens_keep/restore).
+- framebuffer.c: the reports, VDU 23,0,&FC,type then VDU 23,0,&FD,byte...
+  (one byte per VDU 23): type (bit 7: Tube), ACCCON, then OSBYTE A,X (3),
+  an OSWORD &42 block (2), or a command to its CR (1).  OSBYTE 112-114 set
+  the selection (rule S1); the others feed the mirror.  Nothing changes
+  until the first report arrives.
+- swrmirror.c: 16 banks of BBC bytes with a known bit each; *SRWRITE /
+  OSWORD &42 host->SWR encode from a screen, SWR->host decode into one;
+  anything it cannot follow forgets.
+
+**Beeb** (6502code): helper 2 = pages 2, 25-27, hooks in
+shadowhooks.asm (218 bytes, relocated by SH_RELOC_TABLE).  On a Master it
+takes the page at OSHWM and raises OSHWM; run by hand with BASIC as the
+language it moves PAGE (empty program) or refuses (a program); from the VFS
+ROM's reset call (&FD03) it just takes the page.  After a soft BREAK
+(OSHWM kept, vectors reset: MEASURED) it reuses its page.  It reports the
+state through its own hooks (OSBYTE 114 read and put back, 112/113 from
+ACCCON), sends the MODE, and runs helper 24 (the old redirector, entered at
+&FD09 through a copy of PAGESWITCH) for WRCHV and the character copy.
+B/B+: helper 24.
+
+**Tests**: src/tests/bbcscreen (31 golden cases from Beebium's Master,
+h1-h4 captured from the real hook code), src/tests/shadowhooks (relocation
+table), tools/bbcscreen_golden.py, tools/shadowhooks_golden.py.  Hardware
+(Zero W + Master, 2026-11-23): G1-G3, save/restore, soft BREAK + OLD, each
+with a control.  /framebuffer.bmp shows read noise (isolated pixels of one
+colour, different on each read; V1.42 too): not in memory - ten
+save/restore cycles leave no persistent difference.
 
 ## Redesign (2026-11-23, owner: yes): mirror, not push
 
