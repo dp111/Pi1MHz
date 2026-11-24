@@ -1914,8 +1914,16 @@ void screen_set_highlight( bool on )
     _restore_cpsr(cpsr);
 }
 
+/* From the copy palette_put keeps, not the HVS's palette memory: the HVS
+   reads that all the time, and an ARM read of it while it does returns a
+   stray value now and then (MEASURED 2026-11-24: /framebuffer.bmp, which
+   reads a colour per pixel here, showed ~50-170 isolated pixels of one odd
+   colour per MODE 1 export, never the same twice; with the palette read
+   between frames, none in three).  An entry never written has no copy. */
 uint32_t screen_get_palette_entry( uint32_t entry )
 {
+    if (palette_words_init && entry < PAL_ENTRIES * 4u && palette_words[entry] != PAL_UNWRITTEN)
+        return palette_words[entry];
     return context_memory[(PALETTE_BASE>>2) + entry];
 }
 
