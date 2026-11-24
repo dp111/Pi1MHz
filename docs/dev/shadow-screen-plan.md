@@ -7,8 +7,8 @@ followed; *SRREAD/*SRWRITE read on the Beeb (shadowsr.asm), so no command
 text goes to the Pi; helper 2 takes two pages at OSHWM, and its own helper
 pages are 48-52.  Domesday on hardware: D1, D2 and the National A
 bookmark (D5's mechanism) PASS, each with a V1.42 control, and S5 passes -
-see "Domesday on hardware" below.  Not yet: D4 (City disc), MODE 7 shadow
-(G5).  The start-up copy stays the character copy
+see "Domesday on hardware" below; D4 (City disc) runs through FINSTAT.
+Not yet: MODE 7 shadow (G5).  The start-up copy stays the character copy
 (owner, 2026-11-24: called from boot nearly always).  Earlier statuses:
 IN PROGRESS (2026-11-23), PLAN ONLY (2026-11-22).
 Every claim about the Master's MOS below is INFERRED unless marked MEASURED.
@@ -161,6 +161,18 @@ master's 6502code.bin (b4ded4c3), same steps.  All MEASURED.
   Bookmark is not reachable from its tables (Domesday session).
 - Help -> Exit (Help draws on the other screen, OSBYTE 113/114) follows on
   HDMI.
+- **D4** (V1.42 release kernel, City Disc Financial 1, BeebVFS11):
+  Simulations -> Financial Statistics: "Starting FT..." (the launch's
+  OSBYTE 112,2), then FINSTAT's MODE 1 title, the FINPAGE menu, FINTIME's
+  MODE 6 menus and table and its MODE 4 graph, all as drawn; Z then
+  `*RUN !BOOT` back to the City kernel's opening picture with the BASIC
+  screen gone.  Bulls and Bears: "Starting BB...", the MODE 5 title and its
+  animation as drawn (it takes no key from the Pico keyboard past the title:
+  ESCAPE is off and SPACE is not seen, so the instructions were not
+  reached).  The Beeb's own monitor was not compared.  Launching from
+  Financial 2 (slot 13) asks for "Financial Disc, Side 1" and the disc flip
+  goes 13 -> 14 (empty): the City slots need renumbering (11/12, 15/16; the
+  owner's call, done on T:\Pi1MHz, not yet on this card).
 - **S5** without a Tube (`*CONFIGURE NOTUBE`): PAGE and OSHWM &1000, a MODE
   129 program runs and shows.
 - Not the shadow work, and not a fault: the MODE 2 map screens look the
