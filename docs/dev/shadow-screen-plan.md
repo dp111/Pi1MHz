@@ -121,6 +121,45 @@ with a control.  /framebuffer.bmp shows read noise (isolated pixels of one
 colour, different on each read; V1.42 too): not in memory - ten
 save/restore cycles leave no persistent difference.
 
+## Open: review findings 2, 6, 7 (proposal, 2026-11-24 - owner to decide)
+
+An independent review of the branch (2026-11-24) found these; the others
+are fixed (e8e76c2e).  All INFERRED, none seen on the bench.
+
+- **2. A report made at interrupt time.**  The hooks write their reports
+  into the VDU stream, so an OSBYTE 113 from a vsync event (the usual
+  double-buffer flip) can put its ten-byte VDU 23s between two bytes of a
+  main-line PLOT: the Pi then misreads both.  And sh_bpay is stored before
+  the MOS call with interrupts on, so a nested OSBYTE 112-114 changes what
+  the outer one reports.
+- **6. Interrupts off for a whole report.**  Each payload byte is a ten-byte
+  VDU 23, so a 120-character command keeps IRQs off for ~4-5 ms - RS423
+  receive at 9600 baud can overrun.  Every command is reported (the page
+  had no room for an *SR filter).
+- **7. A Master power cycle with the Pi left on.**  The mirror's known
+  bytes outlive it, while the Master's sideways RAM does not.
+
+Proposal for 2 and 6 - a report port:
+- Helper 2's reports go to their own FRED address (one to be allocated -
+  owner), raw: one write a byte, not ten.  A report goes out with
+  interrupts off from its first byte to its last, ~10x shorter than now.
+- The Pi's FIQ for that address collects a report in a small ring.  At a
+  command boundary of the VDU stream (vdu_fiq_cmd_remaining == 0, as the
+  copy cursor's report is already put in, edit_cursor_emit) it puts one
+  private VDU 23 into the queue - "a report is ready" - and the drain then
+  takes the report from the ring.  So a report never lands inside a VDU
+  command, and stays in order with the drawing around it.
+- The byte hook sends its report before the MOS call (OSBYTE 112-114 can
+  not fail) inside one SEI, so there is no payload to keep and nothing a
+  nested call can change.  The OSWORD and CLI hooks still report after
+  (an error must not be reported).
+- The hook page shrinks by ~40 bytes (sh_put becomes one STA), which buys
+  back an *SR filter in CLIV.
+
+Proposal for 7: at each reset helper 2 already runs (the VFS ROM's call),
+so it can read OSBYTE 253 (the last BREAK type) and, after a power-on,
+tell the Pi to forget its mirror.
+
 ## Redesign (2026-11-23, owner: yes): mirror, not push
 
 Section 3's push sent the screen bytes back over the bus after every
