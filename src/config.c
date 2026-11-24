@@ -188,3 +188,69 @@ bool config_beeb_write_protected(void)
 {
    return config_get_bool("Beeb_write_protect");
 }
+
+bool config_private(void)
+{
+   return config_get_bool("config_private");
+}
+
+static size_t config_part_fold(const char *s, size_t n, char *out)
+{
+   while (n > 0u && (s[n - 1u] == '.' || s[n - 1u] == ' '))
+      n--;                               /* FatFs opens "a.cfg." as a.cfg */
+   for (size_t i = 0u; i < n; i++)
+      out[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + ('a' - 'A')) : s[i];
+   return n;
+}
+
+bool config_path_canon(const char *base, const char *path, char *out, size_t size)
+{
+   size_t o = 0u;
+   if (size == 0u)
+      return false;
+   out[0] = '\0';
+   for (int pass = 0; pass < 2; pass++) {
+      const char *p = pass ? path : base;
+      if (p == NULL)
+         continue;
+      if (p[0] != '\0' && p[1] == ':')
+         p += 2;
+      if (pass == 1 && (p[0] == '/' || p[0] == '\\')) {
+         o = 0u;                         /* absolute after all */
+         out[0] = '\0';
+      }
+      while (*p != '\0') {
+         while (*p == '/' || *p == '\\')
+            p++;
+         const char *s = p;
+         while (*p != '\0' && *p != '/' && *p != '\\')
+            p++;
+         size_t n = (size_t)(p - s);
+         if (n == 0u || (n == 1u && s[0] == '.'))
+            continue;
+         if (n == 2u && s[0] == '.' && s[1] == '.') {
+            char *sl = strrchr(out, '/');
+            o = sl != NULL ? (size_t)(sl - out) : 0u;
+            out[o] = '\0';
+            continue;
+         }
+         if (o + n + 2u > size)
+            return false;
+         if (o > 0u)
+            out[o++] = '/';
+         o += config_part_fold(s, n, out + o);
+         out[o] = '\0';
+      }
+   }
+   return true;
+}
+
+bool config_private_path(const char *base, const char *path)
+{
+   char c[300];
+   if (!config_private())
+      return false;
+   if (!config_path_canon(base, path, c, sizeof c))
+      return true;
+   return strcmp(c, "pi1mhz/pi1mhz.cfg") == 0;
+}

@@ -42,6 +42,7 @@ const config_key_t config_keys[] = {
    KEY_CHOICE(S_CORE, "usb_mode", "host|device|auto", "host", "USB port: host (mouse, flash drive) or device (MTP file access)"),
    KEY_NUM(S_CORE, "watchdog", 0, 15, "0", "Seconds (1-15): reboot the Pi if the firmware locks up. 0 = off"),
    KEY_FLAG(S_CORE, "Beeb_write_protect", "0", "1: every write the Beeb makes to the card is silently ignored"),
+   KEY_FLAG(S_CORE, "config_private", "0", "1: the Beeb cannot see or change Pi1MHz.cfg; the web needs a login for it"),
 
    KEY_TEXT(S_NET, "wifi_ssid", "", "The WiFi network to join. Needed for any network function"),
    KEY_SECRET(S_NET, "wifi_password", "The WiFi passphrase (8-63 characters, no #)"),

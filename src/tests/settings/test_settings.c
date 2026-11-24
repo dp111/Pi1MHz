@@ -2,6 +2,7 @@
  * the Pi1MHz.cfg editor, driven through the services command as the 6502
  * page drives it, with the replies played on a 40x25 MODE 7 screen model.
  * The card, network and store are stubs.c's.  Under ASan/UBSan. */
+#include "config.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -430,6 +431,35 @@ static void test_navigation(void)
    CHECK(press('q') == 1);
 }
 
+/* config_private: the spellings FatFs would resolve to /Pi1MHz/Pi1MHz.cfg
+   are all caught, and nothing else is */
+static void test_private_path(void)
+{
+   /* the store only grows and its first entry wins (config_get): off
+      while the key is absent, then on for the rest of the run - so this
+      test runs last */
+   CHECK(!config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg"));
+   sim_live_cfg("config_private=1\n");
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg"));
+   CHECK(config_private_path(NULL, "/PI1MHZ/PI1MHZ.CFG"));
+   CHECK(config_private_path(NULL, "0:/Pi1MHz/Pi1MHz.cfg"));
+   CHECK(config_private_path(NULL, "\\Pi1MHz\\Pi1MHz.cfg"));
+   CHECK(config_private_path(NULL, "//Pi1MHz//./Pi1MHz.cfg"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg. "));
+   CHECK(config_private_path(NULL, "/Pi1MHz./Pi1MHz.cfg"));
+   CHECK(config_private_path(NULL, "/BeebSCSI0/../Pi1MHz/Pi1MHz.cfg"));
+   CHECK(config_private_path("/Pi1MHz", "Pi1MHz.cfg"));
+   CHECK(config_private_path("/BeebVFS0", "../Pi1MHz/Pi1MHz.cfg"));
+   CHECK(config_private_path("/BeebVFS0", "/Pi1MHz/Pi1MHz.cfg"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfgx"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/config.txt"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz.cfg"));
+   CHECK(!config_private_path(NULL, "/Other/Pi1MHz/Pi1MHz.cfg"));
+   CHECK(!config_private_path("/BeebVFS0", "Pi1MHz.cfg"));
+   char c[8];
+   CHECK(!config_path_canon(NULL, "/Pi1MHz/Pi1MHz.cfg", c, sizeof c));   /* too long */
+}
+
 int main(void)
 {
    sim_init();
@@ -442,6 +472,7 @@ int main(void)
    test_restart();
    test_navigation();
    test_write_protect();
+   test_private_path();
    if (fails) {
       printf("%d failure(s)\n", fails);
       return 1;

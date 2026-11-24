@@ -74,6 +74,7 @@ static inline void jim_write32(uint32_t off, uint32_t v)
    matching the wrong file. */
 #define FAT_OPEN_PATH_MAX 130u
 static volatile bool fat_open_valid[16];
+static bool fat_dir_private[16];   /* config_private: this slot's directory is the Pi's folder */
 static char fat_open_path[16][FAT_OPEN_PATH_MAX];
 static char fat_cwd[FAT_OPEN_PATH_MAX] = "/";
 static bool fat_cwd_known = true;
@@ -212,15 +213,120 @@ static bool fat_off_card(void)
    return filesystemStorageRoot()[0] != '\0';
 }
 
+/* ---- config_private=1 ----
+   Pi1MHz.cfg holds the WiFi and other passwords.  With config_private the
+   Beeb cannot open, create, stat, rename, remove or re-attribute
+   /Pi1MHz/Pi1MHz.cfg through this service (the SD explorer, any Beeb
+   program): its name is swapped for one FatFs refuses (FR_INVALID_NAME),
+   and directory reads of /Pi1MHz skip it.  The firmware's own reads
+   (config.c) and the settings helper do not come through here.  A relative
+   name is matched both against the current directory and from the root,
+   and a name that cannot be resolved is hidden: hiding a same-named file on
+   a USB drive or the share is harmless, missing the real one is not. */
+static const char fat_private_bad[] = "/\x7f";
+static FRESULT fat_getcwd(char *buf, UINT len);
+
+static char fat_fold(char c)
+{
+   return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+/* One name part as FatFs reads it: trailing dots and spaces dropped (FatFs
+   opens "Pi1MHz.cfg." as Pi1MHz.cfg), folded to lower case. */
+static size_t fat_part_fold(const char *s, size_t n, char *out)
+{
+   while (n > 0u && (s[n - 1u] == '.' || s[n - 1u] == ' '))
+      n--;
+   for (size_t i = 0u; i < n; i++)
+      out[i] = fat_fold(s[i]);
+   return n;
+}
+
+static bool fat_private_canon_is(const char *path, const char *want)
+{
+   char c[FAT_OPEN_PATH_MAX * 2u];
+   char cwd[FAT_OPEN_PATH_MAX];
+   bool rel = !(path[0] == '/' || path[0] == '\\' ||
+                (path[0] != '\0' && path[1] == ':' && (path[2] == '/' || path[2] == '\\')));
+   if (!config_path_canon(NULL, path, c, sizeof c))
+      return true;                       /* cannot tell: hidden */
+   if (strcmp(c, want) == 0)
+      return true;                       /* from the root (or absolute) */
+   if (!rel)
+      return false;
+   if (fat_getcwd(cwd, sizeof cwd) != FR_OK || !config_path_canon(cwd, path, c, sizeof c))
+      return true;
+   return strcmp(c, want) == 0;
+}
+
+/* The Beeb name is Pi1MHz.cfg in the Pi's folder, and config_private is on */
+static bool fat_private_name(const char *path)
+{
+   if (!config_private())
+      return false;
+   const char *leaf = path;
+   for (const char *q = path; *q != '\0'; q++)
+      if (*q == '/' || *q == '\\' || *q == ':')
+         leaf = q + 1;
+   char f[16];
+   size_t n = strlen(leaf);
+   if (n > sizeof f)
+      return false;
+   n = fat_part_fold(leaf, n, f);
+   if (n != 10u || memcmp(f, "pi1mhz.cfg", 10u) != 0)
+      return false;                      /* the usual case: nothing more to do */
+   return fat_private_canon_is(path, "pi1mhz/pi1mhz.cfg");
+}
+
+/* A directory read of dir is to skip Pi1MHz.cfg */
+static bool fat_private_dir(const char *dir)
+{
+   if (!config_private())
+      return false;
+   /* only a name ending in Pi1MHz, ".", ".." or nothing can be it: the
+      current directory is asked for no more than that needs */
+   const char *leaf = dir;
+   for (const char *q = dir; *q != '\0'; q++)
+      if (*q == '/' || *q == '\\' || *q == ':')
+         leaf = q + 1;
+   char f[8];
+   size_t n = strlen(leaf);
+   if (n > sizeof f)
+      return false;
+   n = fat_part_fold(leaf, n, f);
+   if (!(n == 0u || (n == 6u && memcmp(f, "pi1mhz", 6u) == 0) ||
+         strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0))
+      return false;
+   return fat_private_canon_is(dir, "pi1mhz");
+}
+
+static bool fat_private_entry(const FILINFO *fi)
+{
+   char f[16];
+   size_t n = strlen(fi->fname);
+   if (n <= sizeof f && fat_part_fold(fi->fname, n, f) == 10u && memcmp(f, "pi1mhz.cfg", 10u) == 0)
+      return true;
+#if FF_USE_LFN
+   n = strlen(fi->altname);
+   return n <= sizeof f && fat_part_fold(fi->altname, n, f) == 10u && memcmp(f, "pi1mhz.cfg", 10u) == 0;
+#else
+   return false;
+#endif
+}
+
 /* The storage-rooted name FatFs opens for a Beeb path (the path itself
    if that does not fit). */
 static const char *fat_storage(const char *path, char *buf, size_t size)
 {
+   if (fat_private_name(path))
+      return fat_private_bad;
    return filesystemStoragePath(path, buf, size) ? buf : path;
 }
 
 static const char *fat_beeb_name(const char *name, char *buf, size_t size)
 {
+   if (fat_private_name(name))
+      return fat_private_bad;
    /* fat_on_share last: it settles which storage the Beeb's files are on
       (a power-on wait for a USB drive, the share's logon), and a name in
       the Pi's own folder - the help screen's ROM list, after every reset -
@@ -920,8 +1026,9 @@ static FRESULT fat_dir_block(unsigned int slot, uint32_t block, uint8_t *out)
                            k == 0 ? fat_name_id(dir, "")
                                   : (strcmp(parent, "/") == 0 ? 0u : fat_name_id(parent, "")));
    }
+   bool hide = fat_private_dir(dir);
    while (index < first + 16u && (r = fsr_readdir(&d, &fi)) == FR_OK && fi.fname[0] != '\0') {
-      if (fi.fname[0] == '.')
+      if (fi.fname[0] == '.' || (hide && fat_private_entry(&fi)))
          continue;
       if (index >= first) {
          char sn[13];
@@ -1204,8 +1311,11 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
             fat_slot_closedir(data & 15);
             FRESULT dresult = fsr_opendir( (DIR * )&dirObject[data & 15],
                                          fat_beeb_path(command_pointer + 1, fat_path_a, sizeof fat_path_a) );
-            if (dresult == FR_OK)
+            if (dresult == FR_OK) {
                 fat_dir_open[data & 15] = true;
+                fat_dir_private[data & 15] =
+                    fat_private_dir((const char *)&Pi1MHz->JIM_ram[command_pointer + 1]);
+            }
             Pi1MHz_MemoryWrite(addr, dresult);
         }
         break;
@@ -1232,7 +1342,10 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
             Pi1MHz_MemoryWrite(addr, FR_INVALID_OBJECT);
             break;
         }
-        result = fsr_readdir( (DIR * )&dirObject[data & 15], &fileInfo );
+        do
+            result = fsr_readdir( (DIR * )&dirObject[data & 15], &fileInfo );
+        while (result == FR_OK && fileInfo.fname[0] != 0 &&
+               fat_dir_private[data & 15] && fat_private_entry(&fileInfo));
         if (result)
             {
                 Pi1MHz_MemoryWrite(addr, result);
@@ -1411,7 +1524,10 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
             Pi1MHz_MemoryWrite(addr, FR_INVALID_OBJECT);
             break;
         }
-        result = fsr_readdir( (DIR * )&dirObject[data & 15], &fileInfo );
+        do
+            result = fsr_readdir( (DIR * )&dirObject[data & 15], &fileInfo );
+        while (result == FR_OK && fileInfo.fname[0] != 0 &&
+               fat_dir_private[data & 15] && fat_private_entry(&fileInfo));
         if (result)
             {
                 Pi1MHz_MemoryWrite(addr, result);

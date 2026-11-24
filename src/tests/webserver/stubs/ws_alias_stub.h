@@ -26,3 +26,14 @@ static FRESULT f_stat(const char *p, FILINFO *fno)
       }
    return FR_NO_FILE;
 }
+
+/* config_private's check (ws_private_path) reads the live config and the
+   login: off here - the parser tests are about path shapes, and
+   config_private's own matching is tested in src/tests/settings. */
+#include <stdbool.h>
+static bool ws_private_path(const char *p, bool subtree)
+{
+   (void)p;
+   (void)subtree;
+   return false;
+}

@@ -58,8 +58,8 @@ static bool protected_path(const char *path)
 
 fn_handle fn_sd_open(const char *path, fn_open_mode mode)
 {
-   if (path[0] != '/')
-      return FN_NO_HANDLE;
+   if (path[0] != '/' || config_private_path(NULL, path))
+      return FN_NO_HANDLE;               /* config_private: not there */
    BYTE fa = mode == FN_OPEN_READ ? FA_READ
            : mode == FN_OPEN_UPDATE ? (BYTE)(FA_READ | FA_WRITE)
            : mode == FN_OPEN_CREATE ? (BYTE)(FA_READ | FA_WRITE | FA_CREATE_ALWAYS)
@@ -176,6 +176,8 @@ bool fn_sd_mkdirs(const char *path)
 
 bool fn_sd_delete(const char *path)
 {
+   if (config_private_path(NULL, path))
+      return false;
    if (path[0] == '/' && protected_path(path))
       return true;                          /* protected: reported, not deleted */
    char p[FN_STORE_MAX_PATH + 2];
@@ -254,6 +256,17 @@ bool fn_sd_dir_entry(const char *path, uint32_t index, fn_dirent *out)
    }
    if (!walk_read(&info))
       return false;
+   if (config_private()) {               /* config_private: Pi1MHz.cfg is not listed */
+      char full[FN_STORE_MAX_PATH + 2];
+      if (snprintf(full, sizeof full, "%s/%s", path, info.fname) < (int)sizeof full &&
+          config_private_path(NULL, full)) {
+         out->name[0] = '\0';
+         out->is_dir = false;
+         out->size = 0;
+         out->mtime = 0;
+         return true;
+      }
+   }
    snprintf(out->name, sizeof out->name, "%s", info.fname);
    out->is_dir = (info.fattrib & AM_DIR) != 0;
    out->size = out->is_dir ? 0 : (uint32_t)info.fsize;

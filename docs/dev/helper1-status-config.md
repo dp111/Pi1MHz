@@ -173,3 +173,30 @@ says to power-cycle instead.
   race, and the safe write keeps the old file if the read-back fails.
 - MODE 7 for the editor clears the user's screen (as the explorer does).
 - Not tested on hardware: the timing of the busy loop and the restart.
+
+
+## config_private (owner, 2026-11-24)
+
+`config_private=1` hides Pi1MHz.cfg - and so the WiFi and other passwords -
+from everything a visitor at the Beeb, or on the network without the web
+login, can reach.  Helper 1 already never shows a password (lists say
+"(set)", editing one starts empty); the file itself was the leak.
+
+- The Beeb's SD service (fat_service.c: the SD explorer, any Beeb program):
+  every path goes through fat_storage or fat_beeb_name, which swap
+  /Pi1MHz/Pi1MHz.cfg for a name FatFs refuses (FR_INVALID_NAME): no open,
+  create, stat, rename, delete or attribute change.  Directory reads of
+  /Pi1MHz (fopendir/readdir, readdir-ex, the explorer's blocks) skip it.
+- FujiNet's card store: no open or delete; its directory walk returns an
+  empty entry in its place (keeping the index numbering), which the lister
+  skips.
+- The web pages and WebDAV: with a login set, every route needs it already.
+  With none, the file is not served, listed, uploaded over, or reached by a
+  COPY, MOVE or DELETE of the folders that hold it (/ and /Pi1MHz).
+- Matching is config_path_canon/config_private_path (config.c): FatFs's
+  spellings - case, "\", "//", ".", "..", trailing dots and spaces, "N:" -
+  all resolve to the same name; a path too long to resolve counts as it.
+  Host-tested in src/tests/settings (11 checks fail with the match removed).
+- Not covered: USB file access (MTP) and taking the card out - both need
+  hands on the Pi.  The firmware's own reads (config.c, helper 1) are not
+  affected.

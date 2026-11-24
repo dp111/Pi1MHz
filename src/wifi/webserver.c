@@ -1163,6 +1163,33 @@ static ws_range_result_t ws_parse_range(const char *value, uint32_t size,
 /* SD path helpers                                                     */
 /* ------------------------------------------------------------------ */
 
+static bool ws_digest_enabled(void);
+
+/* config_private=1 with no web login set: Pi1MHz.cfg (which holds the
+   passwords) is not served, listed, replaced, copied, moved or removed.
+   With a login every route already asks for it.  subtree: the folders that
+   hold the file count too - a COPY, MOVE or DELETE of one takes it along.
+   p is normalised (ws_normalize_path): one leading '/', no trailing one,
+   no trailing dots or spaces. */
+static bool ws_private_path(const char *p, bool subtree)
+{
+   if (!config_private() || ws_digest_enabled())
+      return false;
+   if (strcasecmp(p, "/Pi1MHz/Pi1MHz.cfg") == 0)
+      return true;
+   return subtree && (strcmp(p, "/") == 0 || strcasecmp(p, "/Pi1MHz") == 0);
+}
+
+/* A directory entry ws_private_path hides: name in folder dir */
+static bool ws_private_child(const char *dir, const char *name)
+{
+   char full[WS_PATH_MAX];
+   if (snprintf(full, sizeof full, "%s/%s", strcmp(dir, "/") == 0 ? "" : dir, name)
+       >= (int)sizeof full)
+      return false;
+   return ws_private_path(full, false);
+}
+
 static bool ws_path_is_safe(const char *p)
 {
    const char *s = p;
@@ -1171,6 +1198,8 @@ static bool ws_path_is_safe(const char *p)
          return false;
       ++s;
    }
+   if (ws_private_path(p, false))
+      return false;
    s = p;
    while (*s != '\0') {
       const char *start = s;
@@ -4178,6 +4207,8 @@ static bool render_listing(ws_conn_t *c, const char *sdpath)
       fr = f_readdir(&dir, &fno);
       if (fr != FR_OK || fno.fname[0] == '\0')
          break;                     /* fr != FR_OK is checked after the loop */
+      if (ws_private_child(sdpath, fno.fname))
+         continue;
       if (count >= WS_LISTING_HARD_CAP) {
          truncated = true;
          break;
@@ -4970,6 +5001,8 @@ static bool upload_begin_part(ws_conn_t *c)
          return upload_fail(c, "The uploaded file has an invalid name.");
       strlcpy(c->up_name, ws_basename(full), sizeof c->up_name);
       upload_build_paths(c, full, sizeof full, tmp, sizeof tmp);
+      if (ws_private_path(full, false))
+         return upload_fail(c, "config_private: Pi1MHz.cfg cannot be replaced from here.");
 
       /* kernel.now in the root is not saved: the Pi restarts into it. */
       if (ws_is_kernel_now(full)) {
@@ -5633,6 +5666,9 @@ static bool route_dav_propfind(ws_conn_t *c, const char *rawpath, int body_at)
          while ((rfr = f_readdir(&dir, &chld)) == FR_OK && chld.fname[0] != '\0') {
             ws_strbuf_t url;
             bool        child_is_dir = (chld.fattrib & AM_DIR) != 0u;
+
+            if (ws_private_child(sdpath, chld.fname))
+               continue;
 
             /* Same hard cap as the HTML listing.  This walk runs to
                completion inside one lwIP callback, and a partial
@@ -6512,6 +6548,8 @@ static bool route_dav_delete(ws_conn_t *c, const char *rawpath)
       return ws_error(c, 400, "Bad Request", "That path is not allowed.");
    if (ws_is_root(sdpath))
       return ws_error(c, 403, "Forbidden", "Refusing to delete the root.");
+   if (ws_private_path(sdpath, true))
+      return ws_error(c, 403, "Forbidden", "config_private: that holds Pi1MHz.cfg.");
    /* Also covers a collection holding a started LUN's image, so the
       depth-infinity walk below cannot descend into one. */
    if (beeb_path_busy(sdpath))
@@ -6758,6 +6796,8 @@ static bool route_dav_move_or_copy(ws_conn_t *c, const char *rawpath, bool is_mo
 
    if (!dav_url_to_sdpath(rawpath, src, sizeof src))
       return ws_error(c, 400, "Bad Request", "Bad source path.");
+   if (ws_private_path(src, true))
+      return ws_error(c, 403, "Forbidden", "config_private: that holds Pi1MHz.cfg.");
    if (!ws_find_header(c->reqhdr, c->reqhdr_len, "Destination",
                        dest_hdr, sizeof dest_hdr))
       return ws_error(c, 400, "Bad Request", "Missing Destination header.");

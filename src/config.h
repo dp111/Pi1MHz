@@ -100,5 +100,15 @@ uint32_t config_get_uint(const char *key, uint32_t max, uint32_t dflt);
  * initiates to the SD card is a silent no-op (USB/MTP and web/WebDAV writes
  * are unaffected). Default (key absent) is false. */
 bool config_beeb_write_protected(void);
+/* config_private=1: Pi1MHz.cfg (which holds the passwords) is hidden from the Beeb */
+bool config_private(void);
+/* A card path's parts, "/"-joined with no leading "/", as FatFs resolves
+   them: a leading "N:" dropped, "." and ".." applied, each part folded to
+   lower case with its trailing dots and spaces dropped.  base (or NULL) is
+   the directory a relative path is in.  False if it does not fit in size. */
+bool config_path_canon(const char *base, const char *path, char *out, size_t size);
+/* config_private is on and path (absolute, or relative to base) is
+   /Pi1MHz/Pi1MHz.cfg; a path too long to resolve counts as it */
+bool config_private_path(const char *base, const char *path);
 
 #endif

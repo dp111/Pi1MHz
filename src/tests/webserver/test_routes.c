@@ -120,6 +120,8 @@ static void filesystemHostLockLun(int8_t l, bool k) { (void)l; (void)k; }
 static ws_conn_t *g_ws_active_copy;
 static int8_t     g_ws_copy_lun = -1;
 
+/* config_private's check: off (its matching is tested in src/tests/settings) */
+static bool ws_private_path(const char *p, bool subtree) { (void)p; (void)subtree; return false; }
 #include "ws_routes.inc"
 
 /* ------------------------------------------------------------------ */

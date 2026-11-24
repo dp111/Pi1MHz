@@ -133,6 +133,8 @@ uint8_t fn_file_command(uint8_t command, fb_in *in, fb_out *out)
    uint32_t pool = 0;
    fn_dirent d;
    for (uint32_t i = 0; total < MAX_ENTRIES && fn_store_dir_entry(fs, path, i, &d); i++) {
+      if (d.name[0] == '\0')
+         continue;                       /* a hidden entry (config_private) */
       size_t n = strlen(d.name) + 1;
       if (pool + n > NAME_POOL)
          break;
