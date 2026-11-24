@@ -694,7 +694,8 @@ ORG &FD00
   BNE notin
   DEY
   BPL sigloop
-  LDA #SH_PG_MORE : LDY #LO(sh27_again-1)   ; in already: page 50, then 49
+  LDX &20B                  ; in already: page 50, then 49, with their page
+  LDA #SH_PG_MORE : LDY #LO(sh27_again-1)
   JMP &FDF7
 .notin
   LDA #SH_PG_MORE : LDY #LO(sh27_below-1)   ; the hooks' page below OSHWM already? (page 50)
@@ -1617,6 +1618,7 @@ ORG &FD00
     DEY
     BPL hook
     PLP
+    INC fresh               ; just put in (0 as the page comes: helper 2 again)
     JMP sh26_state
 .*sh26_again                ; X = the hooks' page (page 50, when they are in already):
     STX tp                  ; the switch to helper 24 below copies PAGESWITCH there
@@ -1624,9 +1626,12 @@ ORG &FD00
     LDA #114 : LDX #0 : JSR OSBYTE   ; the next MODE's shadow flag: these two
     LDA #114 : JSR OSBYTE            ; calls put it back (it returns the old,
                                      ; MEASURED), and the hook tells the Pi both
+    LDA fresh               ; hooks just put in: the MODE and the screen copy
+    BNE mode                ; always (the Pi starts following the screens now)
     LDA &20F
-    CMP #&FC                ; the redirector in already: the Pi has the screen
+    CMP #&FC                ; in already, redirector too: the Pi has the screen
     BEQ state
+.mode
     LDA #&A0 : LDX #&55 : JSR OSBYTE ; X = the MODE
     LDA &FE34 : AND #2      ; ACCCON E: VDU draws into the shadow screen
     BEQ nosh
@@ -1642,7 +1647,17 @@ ORG &FD00
     LDA #113 : JSR OSBYTE
     LDA &20F
     CMP #&FC
-    BEQ done
+    BNE run
+    LDA fresh
+    BEQ done                ; in already, redirector too: nothing more
+    PHP                     ; hooks just put in, the old redirector in: take
+    SEI                     ; it out, so helper 24 puts it back with its copy
+    LDA newoswrch+4         ; (WRCHV as it was, kept in its FRED stub)
+    STA &20E
+    LDA newoswrch+5
+    STA &20F
+    PLP
+.run
     ; the redirector, helper 24 at &FD09.  A page switch runs the trailer's
     ; second half from the page it lands on, and page 24 has none, so the
     ; switch runs from a copy in the hooks' page (spare bytes past them)
@@ -1661,6 +1676,7 @@ ORG &FD00
     PAGERTS
 
 .tp      EQUB 0
+.fresh   EQUB 0
 .chain   EQUB SH_IMG_OFF+sh_chain_cli+1-sh_start, 0
          EQUB SH_IMG_OFF+sh_chain_byte+1-sh_start, 0
          EQUB SH_IMG_OFF+sh_chain_word+1-sh_start
@@ -1668,6 +1684,7 @@ ORG &FD00
          EQUB LO(SH_IMG_OFF+sh_byte-sh_start), 0
          EQUB LO(SH_IMG_OFF+sh_word-sh_start)
 
+    PRINT "page 49 (helper 2) spare bytes:", &FDF7-P%
     PAGESWITCHORG
     PAGESWITCH
     ENDBLOCK SH_PG_INSTALL*&100
@@ -1692,15 +1709,21 @@ ORG &FD00
     BNE take
     DEX
     BPL sig27loop
-    TYA : TAX               ; X = that page: page 48 copies the hooks in again
+    TYA : TAX               ; X = that page
+    CPY &209                ; CLIV or WORDV still in it: the hooks are live,
+    BEQ sh27_again          ; with BYTEV claimed by something since - not a
+    CPY &20D                ; soft BREAK.  Copying over them would chain each
+    BEQ sh27_again          ; to itself: treat them as in already
+    ; page 48 copies the hooks in again
     LDA #SH_PG_HOOKS : LDY #LO(sh25_copy-1)
     JMP &FDF7
 .take
     LDA #2 : LDY #LO(sh2_take-1)
     JMP &FDF7
 .sig27text EQUS "PiS"
-.*sh27_again
-    LDX &20B : INX : INX    ; OSHWM still above the hooks and the parser?  (A
+.*sh27_again                ; X = the hooks' page
+    STX pg
+    INX : INX               ; OSHWM still above the hooks and the parser?  (A
     STX hwm                 ; BREAK puts OSHWM back; were the vectors left,
     LDA #131 : JSR OSBYTE   ; BASIC would land on them)
     CPY hwm
@@ -1708,7 +1731,7 @@ ORG &FD00
     LDX hwm
     LDA #180 : LDY #0 : JSR OSBYTE
 .hwmok
-    LDX &20B                ; the state again, and the screen copy
+    LDX pg                  ; the state again, and the screen copy
     LDA #SH_PG_INSTALL : LDY #LO(sh26_again-1)
     JMP &FDF7
 .*sh27_say                  ; X = the message
@@ -1720,6 +1743,7 @@ ORG &FD00
 .said
     PAGERTS
 .hwm EQUB 0
+.pg  EQUB 0
 .*sh27_msgs
 .*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
 .*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0

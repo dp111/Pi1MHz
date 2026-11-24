@@ -136,6 +136,23 @@ with a control.  /framebuffer.bmp shows read noise (isolated pixels of one
 colour, different on each read; V1.42 too): not in memory - ten
 save/restore cycles leave no persistent difference.
 
+## Second review (2026-11-24): findings 1 and 2 fixed
+
+- **1. Helper 2 run again after something claimed BYTEV** found its page
+  below OSHWM and copied the hooks over themselves while CLIV and WORDV
+  still pointed into it, so CLIV chained to itself: the next * command hung
+  (MEASURED, Master: control hangs at *HELP).  Now a page below OSHWM that
+  CLIV or WORDV still points into is taken as "in already" (page 50).
+- **2. Helper 2 run with helper 24 already in** skipped the MODE and the
+  screen copy, so the Pi, newly following the screens, showed an empty
+  shadow screen (MEASURED, Master with VFS unplugged: control blank).  Now
+  a fresh install always sends the MODE and, with the old redirector in,
+  takes WRCHV back from its FRED stub so helper 24 hooks it again with its
+  copy (page 49).  Only the "in already" path skips them.
+- Not fixed (helper 24, before this branch too): the character copy sends
+  OSBYTE 135's 0 for a cell it cannot read (graphics over text), which the
+  Pi ignores, so its cursor falls behind the Beeb's on that row.
+
 ## Review findings 2, 6, 7: not done (owner, 2026-11-24)
 
 An independent review (2026-11-24) found these; the others are fixed
