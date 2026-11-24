@@ -129,13 +129,12 @@ static volatile uint8_t flash_space_time = 25;
 // SHADOW_REPORT_START, the rest with SHADOW_REPORT_NEXT.  Not CRTC registers.
 #define SHADOW_REPORT_START 0xFCu
 #define SHADOW_REPORT_NEXT  0xFDu
-// A report: its type (bit 7 set: a Tube is on), ACCCON, then a command's text
-// to its CR, an OSWORD &42 block, or an OSBYTE's A and X
-#define SHADOW_REP_CLI    1u
+// A report: its type (bit 7 set: a Tube is on), ACCCON, then an OSWORD &42
+// block (from OSWORD &42 itself, or *SRREAD / *SRWRITE, which the hooks read
+// into one), or an OSBYTE's A and X
 #define SHADOW_REP_OSW42  2u
 #define SHADOW_REP_OSBYTE 3u
 #define SHADOW_REP_TUBE   0x80u
-#define SHADOW_REP_CLI_MAX 120u     // shadowhooks.asm cuts a command off here
 // The copy cursor stubs (fb_edit_cursor_init): offsets from their base
 #define EDIT_REMV_OFF 0x00u   // the REMV stub: JMP (idle) or CMP (reporting) old REMV
 #define EDIT_INSV_OFF 0x1Au   // the INSV stub: a keyboard-buffer key arms the REMV stub
@@ -1006,13 +1005,10 @@ static void shadow_osbyte(uint8_t a, uint8_t x) {
 
 // A report is done: to the mirror, or the state.  The cursor is no part of
 // the screen's bytes, so it comes off around them.
-static void shadow_report_done(const uint8_t *rep, unsigned len) {
+static void shadow_report_done(const uint8_t *rep) {
    int tmp = disable_cursors();
    const bool tube = (rep[0] & SHADOW_REP_TUBE) != 0;
    switch (rep[0] & (uint8_t)~SHADOW_REP_TUBE) {
-   case SHADOW_REP_CLI:
-      swr_mirror_cli(screen, rep + 2, len - 2u, rep[1], tube);
-      break;
    case SHADOW_REP_OSW42:
       swr_mirror_osword42(screen, rep + 2, rep[1], tube);
       break;
@@ -1027,39 +1023,27 @@ static void shadow_report_done(const uint8_t *rep, unsigned len) {
 
 // VDU 23,0,SHADOW_REPORT_START/NEXT,b: helper 2's reports, a byte at a time, in
 // the VDU queue so in order with the drawing around them.  Each type has its
-// length (a command: to its CR).  One cut short - a new report before it was
-// done, or a command too long for the hook - is one the mirror cannot follow,
-// so it is told it lost track.
-static void shadow_report_lost(void) {
-   static const uint8_t lost[] = "SRR.";  // could be two commands: lost track
-   swr_mirror_cli(screen, lost, sizeof lost - 1u, 0, false);
-}
-
+// length.  A copy cut short - a new report before it was done - is one the
+// mirror cannot follow, so it is told it lost track.
 static void shadow_report(uint8_t reg, uint8_t b) {
-   static uint8_t rep[2u + SHADOW_REP_CLI_MAX];
+   static uint8_t rep[12];
    static unsigned len, need;     // need 0: no report under way
    static uint8_t type;
    if (reg == SHADOW_REPORT_START) {
-      if (need != 0u && (type == SHADOW_REP_CLI || type == SHADOW_REP_OSW42))
-         shadow_report_lost();
+      if (need != 0u && type == SHADOW_REP_OSW42)
+         swr_mirror_lost();
       len = 0;
       type = b & (uint8_t)~SHADOW_REP_TUBE;
-      need = type == SHADOW_REP_CLI ? sizeof rep : type == SHADOW_REP_OSW42 ? 12u : type == SHADOW_REP_OSBYTE ? 4u : 0u;
+      need = type == SHADOW_REP_OSW42 ? 12u : type == SHADOW_REP_OSBYTE ? 4u : 0u;
       if (need == 0u)
          return;                   // not a report this knows
    } else if (need == 0u) {
       return;                      // the rest of one it did not start
    }
    rep[len++] = b;
-   if (type == SHADOW_REP_CLI && len > 2u && b == 13u) {
+   if (len == need) {
       need = 0;
-      shadow_report_done(rep, len);
-   } else if (len == need) {
-      need = 0;
-      if (type == SHADOW_REP_CLI)
-         shadow_report_lost();     // cut off before its CR
-      else
-         shadow_report_done(rep, len);
+      shadow_report_done(rep);
    }
 }
 

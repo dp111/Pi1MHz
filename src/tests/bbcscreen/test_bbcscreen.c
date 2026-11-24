@@ -101,57 +101,50 @@ static void mirror_unit(void)
    for (unsigned i = 0; i < sizeof m1; i++) fb_writec((char)m1[i]);
    fb_process_vdu_queue();
    s = fb_get_current_screen_mode();
-#define CLI(t) swr_mirror_cli(s, (const uint8_t *)(t), sizeof(t) - 1u, 0, false)
+   /* OSWORD &42 blocks, as the WORDV hook sends them and as the CLI hook
+      reads *SRREAD / *SRWRITE into them: a bank of -1 is pseudo addressing */
+#define OSW(wr, host, n, bank, sw) do { \
+      const uint32_t h_ = (host); \
+      const uint8_t b_[10] = { (uint8_t)(((wr) ? 0x80u : 0u) | ((bank) < 0 ? 0x40u : 0u)), \
+         (uint8_t)h_, (uint8_t)(h_ >> 8), (uint8_t)(h_ >> 16), (uint8_t)(h_ >> 24), \
+         (uint8_t)(n), (uint8_t)((n) >> 8), (uint8_t)((bank) < 0 ? 0 : (bank)), \
+         (uint8_t)(sw), (uint8_t)((sw) >> 8) }; \
+      swr_mirror_osword42(s, b_, 0, false); } while (0)
    swr_mirror_reset();
-   CLI("SRREAD 3000 +10 8000 9");
+   OSW(0, 0x3000, 0x10, 9, 0x8000);
    CHECK(swr_mirror_stale() == 16, "an unknown bank read into the screen: 16 stale bytes (%u)", swr_mirror_stale());
    swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 9");
-   CLI("SRREAD 3000 +10 8000 9");
+   OSW(1, 0x3000, 0x10, 9, 0x8000);
+   OSW(0, 0x3000, 0x10, 9, 0x8000);
    CHECK(swr_mirror_stale() == 0, "written from the screen, then read back: none stale (%u)", swr_mirror_stale());
-   CLI("SRWRITE 1000 +10 8000 9");
-   CLI("SRREAD 3000 +10 8000 9");
+   OSW(1, 0x1000, 0x10, 9, 0x8000);
+   OSW(0, 0x3000, 0x10, 9, 0x8000);
    CHECK(swr_mirror_stale() == 16, "written from memory the Pi cannot see: stale on the way back (%u)", swr_mirror_stale());
    swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 9");
-   CLI("SRR. 3000 +10 8000 9");
-   CHECK(swr_mirror_stale() == 1, "SRR. could be SRREAD or SRROM: lost track (%u)", swr_mirror_stale());
-   CLI("SRREAD 3000 +10 8000 9");
+   OSW(1, 0x3000, 0x10, 9, 0x8000);
+   swr_mirror_lost();
+   CHECK(swr_mirror_stale() == 1, "a copy cut short: lost track (%u)", swr_mirror_stale());
+   OSW(0, 0x3000, 0x10, 9, 0x8000);
    CHECK(swr_mirror_stale() == 17, "... and the bank is forgotten (%u)", swr_mirror_stale());
    swr_mirror_reset();
    /* pseudo addressing: p is kept in bank 4 + p / &4000 at &8000 + p % &4000 */
-   CLI("SRWRITE 3000 +20 3FF0");
-   CLI("SRREAD 3000 +20 3FF0");
+   OSW(1, 0xFFFF3000u, 0x20, -1, 0x3FF0);
+   OSW(0, 0xFFFF3000u, 0x20, -1, 0x3FF0);
    CHECK(swr_mirror_stale() == 0, "a pseudo write then read, across a bank: none stale (%u)", swr_mirror_stale());
    swr_mirror_reset();
    {
       uint8_t blk[10] = { 0xC0, 0x00, 0x30, 0xFF, 0xFF, 0x10, 0x00, 9, 0x00, 0x80 };
       swr_mirror_osword42(s, blk, 0, false);     /* pseudo &8000, +7 ignored (MEASURED) */
-      CLI("SRREAD 3000 +10 8000");
-      CHECK(swr_mirror_stale() == 0, "OSWORD &42 pseudo, then *SRREAD pseudo: none stale, whatever +7 says (%u)", swr_mirror_stale());
-      CLI("SRREAD 3000 +10 9000");
+      OSW(0, 0x3000, 0x10, -1, 0x8000);
+      CHECK(swr_mirror_stale() == 0, "pseudo, whatever +7 says: none stale (%u)", swr_mirror_stale());
+      OSW(0, 0x3000, 0x10, -1, 0x9000);
       CHECK(swr_mirror_stale() == 16, "... and a pseudo address never written is stale (%u)", swr_mirror_stale());
    }
    swr_mirror_reset();
-   swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 4");
-   CLI("SRLOAD FRED 8000 4");
-   CLI("SRREAD 3000 +10 8000 4");
-   CHECK(swr_mirror_stale() == 16, "*SRLOAD forgets (%u)", swr_mirror_stale());
-   swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 4");
-   CLI("SRDATA 4");
-   CLI("CAT");
-   CLI("SRSPECIAL 3000 +10 8000 4");
-   CLI("SRX. 1 2 3");
-   CLI("SRREAD 3000 +10 8000 4");
-   CHECK(swr_mirror_stale() == 0, "*SRDATA, other commands and other ROMs' SR... ones change nothing (%u)", swr_mirror_stale());
-   swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 4");
-   CLI("SRREAD 3010 3000 8000 4");     /* end below start: 2^32 - &10 bytes */
-   CLI("SRREAD 3000 +FFFFFFFF 8000 4");
-   CHECK(swr_mirror_stale() < 0x8000u, "a huge *SRREAD length stops at the bank's end (%u stale)", swr_mirror_stale());
-#undef CLI
+   OSW(1, 0x3000, 0x10, 4, 0x8000);
+   OSW(0, 0x3000, 0xFFFF, 4, 0x8000);
+   CHECK(swr_mirror_stale() < 0x8000u, "a huge length stops at the bank's end (%u stale)", swr_mirror_stale());
+#undef OSW
 }
 
 /* bbc_screen_move_start's one-row fast path against its whole-ring path

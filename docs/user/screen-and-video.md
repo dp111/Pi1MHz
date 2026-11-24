@@ -44,9 +44,14 @@ which screen is drawn into and which is shown, and copies of the screen to
 and from sideways RAM with `*SRWRITE`, `*SRREAD` and OSWORD &42 - so a
 program that saves its screen, draws over it and puts it back (Domesday
 does) shows the same on HDMI. MODEs 0-6 only; MODE 7 stays one screen.
+`*SRWRITE` and `*SRREAD` are followed in their full form with a length,
+as Domesday uses them (`*SRWRITE FFFF3000 +500 0000`): abbreviations
+(`*SRW.`) and the end-address form (`*SRREAD 3000 3500 8000 4`) still
+work on the Beeb but are not followed on HDMI.
 
-For that it keeps a page of RAM for its hooks: it raises OSHWM by a page,
-and BASIC's PAGE with it (`&E00` becomes `&F00`). So run it before loading
+For that it keeps two pages of RAM for its hooks: it raises OSHWM by two
+pages, and BASIC's PAGE with it (`&E00` becomes `&1000`). With a second
+processor BASIC's own PAGE does not move. So run it before loading
 a program - with a BASIC program in memory it stops and says so. If you do
 not want PAGE raised, use helper 24, today's redirector without shadow
 screens; on a BBC B or B+ helper 2 is helper 24. As with the rest of the

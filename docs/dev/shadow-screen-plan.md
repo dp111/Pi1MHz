@@ -2,8 +2,11 @@ STATUS (2026-11-24): BUILT on branch shadow-screens (worktree
 ../Pi1MHz-shadow), host-tested against the MOS 3.20 ROM and HW-tested on a
 Master (with and without a Tube) - see "As built" below, which supersedes
 sections 1-5 where they differ (the push, the chunked records and the
-23,0,254 state command were replaced).  Pseudo addressing followed (2026-11-24).  Not yet: Domesday D1/D2 (owner to
-drive), MODE 7 shadow (G5).  The start-up copy stays the character copy
+23,0,254 state command were replaced).  2026-11-24: pseudo addressing
+followed; *SRREAD/*SRWRITE read on the Beeb (shadowsr.asm), so no command
+text goes to the Pi; helper 2 takes two pages at OSHWM, and its own helper
+pages are 48-52.  Not yet: Domesday D1/D2/D4 (owner to drive), MODE 7
+shadow (G5).  The start-up copy stays the character copy
 (owner, 2026-11-24: called from boot nearly always).  Earlier statuses:
 IN PROGRESS (2026-11-23), PLAN ONLY (2026-11-22).
 Every claim about the Master's MOS below is INFERRED unless marked MEASURED.
@@ -94,20 +97,32 @@ machine; all now golden cases in src/tests/bbcscreen):**
   screen memory as bytes (pixels + tail).  A MODE that re-makes the buffers
   puts back the screen it does not draw into (fb_screens_keep/restore).
 - framebuffer.c: the reports, VDU 23,0,&FC,type then VDU 23,0,&FD,byte...
-  (one byte per VDU 23): type (bit 7: Tube), ACCCON, then OSBYTE A,X (3),
-  an OSWORD &42 block (2), or a command to its CR (1).  OSBYTE 112-114 set
-  the selection (rule S1); the others feed the mirror.  Nothing changes
-  until the first report arrives.
-- swrmirror.c: 16 banks of BBC bytes with a known bit each; *SRWRITE /
-  OSWORD &42 host->SWR encode from a screen, SWR->host decode into one;
-  anything it cannot follow forgets.
+  (one byte per VDU 23): type (bit 7: Tube), ACCCON, then OSBYTE A,X (3)
+  or an OSWORD &42 block (2: from OSWORD &42, or *SRREAD/*SRWRITE as the
+  hooks read them).  OSBYTE 112-114 set the selection (rule S1); the blocks
+  feed the mirror.  Nothing changes until the first report arrives.
+- swrmirror.c: 16 banks of BBC bytes with a known bit each; host->SWR
+  encodes from a screen, SWR->host decodes into one; pseudo addressing in a
+  fixed place of its own; a copy cut short forgets.
 
-**Beeb** (6502code): helper 2 = pages 2, 25-27, hooks in
-shadowhooks.asm (218 bytes, relocated by SH_RELOC_TABLE).  On a Master it
-takes the page at OSHWM and raises OSHWM; run by hand with BASIC as the
+**Beeb** (6502code): helper 2 = page 2 and pages 48-52 (SH_PG_*, at the
+end of the image so the low numbers stay free for helpers to come).  Two
+resident pages at OSHWM: the hooks (shadowhooks.asm, 200 bytes) and above
+them the *SR parser (shadowsr.asm, 242 bytes; its block and counters in
+the hooks' page), relocated by SH_RELOC_TABLE / SR_RELOC_TABLE.  The
+parser reads *SRREAD/*SRWRITE - full names, any case, the +<length> form,
+upper-case hex, a hex or W-Z bank or none (pseudo) - into an OSWORD &42
+block; abbreviations and the <end> form are not reported (owner: Domesday
+only needs the full form).  Page 52 copies page 51 out with a loop it puts
+in the hooks' page, since the JIM window shows one page at a time; a page
+comes back unchanged each time it is selected, so values cross a switch
+in registers, and the loop waits ~1 ms after each switch (MEASURED: a read
+of the window's top right after one got the old byte).  On a Master it
+takes the two pages at OSHWM and raises OSHWM by &200 (MEASURED, Master +
+Tube: hooks at &0E00, OSHWM &1000); run by hand with BASIC as the
 language it moves PAGE (empty program) or refuses (a program); from the VFS
-ROM's reset call (&FD03) it just takes the page.  After a soft BREAK
-(OSHWM kept, vectors reset: MEASURED) it reuses its page.  It reports the
+ROM's reset call (&FD03) it just takes the pages.  After a soft BREAK
+(OSHWM kept, vectors reset: MEASURED) it reuses them.  It reports the
 state through its own hooks (OSBYTE 114 read and put back, 112/113 from
 ACCCON), sends the MODE, and runs helper 24 (the old redirector, entered at
 &FD09 through a copy of PAGESWITCH) for WRCHV and the character copy.
@@ -357,13 +372,15 @@ and the BYTEV fall-through costs a few cycles.  Costs and limits:
   there, helper 2 refuses rather than write over it.
 - BREAK resets OSHWM and the vectors; the redirector already ends at BREAK.
 - Domesday's I/O RAM use (Domesday session, static analysis of the discs
-  and VFS 2.00): HELP reads OSHWM (OSBYTE 180) and uses **all** I/O RAM from
-  OSHWM to &3000 as its buffer (the user's MARK lives there), computed once
-  and cached until the overlay reloads.  FONT2 is *RUN once at &2800 at
-  INIT; VFS keeps its workspace in HAZEL and page 9.  So the claim is safe
-  only if OSHWM is raised **before HELP first runs**; installing the hooks
-  later would put them inside HELP's buffer.  The helper must therefore
-  install at BREAK time, never mid-session.
+  and VFS 2.00; corrected 2026-11-24): HELP reads OSHWM (OSBYTE 180) but
+  its OSHWM..&3000 branch is dead code on every disc with HELP (National A,
+  Community N/S, Countryside S2, Volcanoes): it is taken only if a static
+  is -1, and that static is &0000 and never written (MEASURED in the
+  binaries; checked for National A here too).  HELP's MARK lives in the
+  second processor and SWR.  The only I/O RAM above &0E00 Domesday touches
+  is FONT2 (&2800-&2F43) and the screen; nothing reads OSHWM to use it.  So
+  raising OSHWM by &200 cannot meet Domesday (INFERRED for code the newer
+  Countryside/Volcanoes kernels reach only indirectly).
 - That is how it starts already (MEASURED in the binary, not on hardware):
   `firmware/Pi1MHz/VFS.rom` at &9333 does `LDA &FC88 : CMP #&8E : BNE ... :
   LDA #2 : STA &FC88 : JSR &FD03` - VFS itself runs helper 2's quiet entry
@@ -460,6 +477,11 @@ Domesday (from the Domesday session's note; expected failures today):
 - **D2 - map comes back.**  National A or Community: open a map, follow a
   link to a dataset or photo, come back.  HDMI must show the map again
   (today: the linked item's graphics stay).
+- **D5 - Countryside S2 bookmark.**  Open an item, Help -> Bookmark, Set
+  Mark; go to another item, Help -> Bookmark, Go Mark: the kernel saves and
+  restores the whole main screen (&3000-&7FFF <-> SWR pseudo &0500) by
+  OSWORD &42 under OSBYTE 108 (Domesday session, static).  Also ESCAPE from
+  Help and the MAPPROC map display toggles (G348: main<->shadow copies).
 
 General shadow (no Domesday):
 

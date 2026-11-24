@@ -3,8 +3,8 @@
 
 For each case in src/tests/bbcscreen/golden/<case>.vdu (VDU bytes, decimal), run
 the bytes on Beebium's Master 128 (MOS 3.20 ROM) from a BASIC program.  The
-bytes are the stream the Pi sees: a shadow-state report, 23,0,254,a,x,0,0,0,0,0,
-is made on the Beeb as the OSBYTE it reports (A=a, X=x).  Each case starts
+bytes are the stream the Pi sees: each of helper 2's reports (23,0,&FC/&FD,...)
+is made on the Beeb as what it reports - an OSBYTE, or an OSWORD &42.  Each case starts
 from VDU 22,7,22,0 (on the Pi too), so both screens start cleared.  Then read back the
 main screen memory [base, &8000), the shadow one (LYNNE), the CRTC start
 address (&350/&351) and the screen on show (ACCCON bit 0), and write
@@ -32,8 +32,8 @@ def record(name):
     vdu = [int(x) for x in open(os.path.join(GOLD, name + ".vdu")).read().split()]
     # helper 2's reports (23,0,&FC,type then 23,0,&FD,byte ..., as
     # 6502code/shadowhooks.asm sends them) become what they report: an OSBYTE
-    # -1,a,x; a command -2,x,"text"; an OSWORD &42 -3,x,block - x = 1 if
-    # ACCCON X was set, which *FX108 sets around it
+    # -1,a,x; an OSWORD &42 -3,x,block - x = 1 if ACCCON X was set, which
+    # *FX108 sets around it
     data, i, rep = [], 0, None
     def flush(rep):
         if rep is None:
@@ -41,8 +41,6 @@ def record(name):
         x = 1 if rep[1] & 4 else 0               # rep: type (bit 7: Tube), ACCCON, payload
         if rep[0] & 0x7F == 3:
             return [-1, rep[2], rep[3]]
-        if rep[0] & 0x7F == 1:
-            return [-2, x, '"' + "".join(chr(c) for c in rep[2:]).rstrip("\r") + '"']
         return [-3, x] + rep[2:12]
     while i < len(vdu):
         if vdu[i:i + 2] == [23, 0] and i + 10 <= len(vdu) and vdu[i + 2] in (0xFC, 0xFD):
@@ -65,7 +63,6 @@ def record(name):
             "30 DEF PROCx\n"
             "40 IF B%=-1 READ A%,X%:I%=I%+2:CALL &FFF4:ENDPROC\n"
             "50 READ Q%:I%=I%+1:IF Q% A%=108:X%=1:CALL &FFF4\n"
-            "60 IF B%=-2 READ C$:I%=I%+1:OSCLI C$\n"
             "70 IF B%=-3 FOR J%=0 TO 9:READ T%:K%?J%=T%:NEXT:I%=I%+10:A%=&42:X%=K% AND 255:Y%=K% DIV 256:CALL &FFF1\n"
             "80 IF Q% A%=108:X%=0:CALL &FFF4\n"
             "90 ENDPROC\n"

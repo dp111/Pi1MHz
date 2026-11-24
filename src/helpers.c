@@ -18,18 +18,18 @@
 #include "BeebSCSI/fatfs/ff.h"
 #include "ramprobe.h"
 
-/* One 256-byte page per helper entry point, 0..47 - the page the Beeb runs
+/* One 256-byte page per helper entry point, 0..52 - the page the Beeb runs
    when it asks for helper n.  It is exactly as many pages as 6502code.bin
    carries, so the bank select below rejects a helper number that has no
-   page rather than running whatever follows.  17 is the SD card explorer,
+   page rather than running whatever follows.  2 is the screen redirector
+   with shadow screens and 24 the one without; 17 is the SD card explorer,
    and 31-45 are the pages it chains through while it runs; 18 is FujiNet,
    19 the serial redirector, 20 the telnet daemon, 21 VFS, 22 and 23 the RAM probe
-   (ramprobe.c), and 24-30 are left free
-   for future helpers,
-   answering with a bare return until one is written.  46 is the explorer's
-   transfer page template and 47 the second half of every ROM loader
-   (swrinstall). */
-#define HELPER_PAGES 48u
+   (ramprobe.c), and 25-30 are left free for future helpers, answering with a
+   bare return until one is written.  46 is the explorer's transfer page
+   template, 47 the second half of every ROM loader (swrinstall), and 48-52
+   the pages helper 2 runs on (6502code.asm, SH_PG_*). */
+#define HELPER_PAGES 53u
 
 /* Helpers 19 and 20 hook the vectors into the serial stub (19 for the modem,
    20 for the telnet daemon); the LDY # at &FD06 of each carries the stub's FRED

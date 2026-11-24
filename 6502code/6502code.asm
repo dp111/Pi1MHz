@@ -507,7 +507,7 @@ RP_VERSION       = 1         ; at &FDFE in page 22: the Pi runs the probe only w
 RP_EVNTV         = &0220
 RP_IRQ2V         = &0206
 RP_NMI           = &0D00     ; where the 6502's NMI goes (the OS's vector, fixed)
-RP_SCRATCH       = &3000     ; above the saved image
+RP_SCRATCH       = &3800     ; above the saved image
 RP_IDLE          = &4C       ; a hook's first byte: JMP, straight on to the old vector...
 RP_WANTED        = &2C       ; ...or BIT, skipping that address, on into the way in: the Pi
                              ; changes this one byte to ask, so there's no flag to test
@@ -652,14 +652,23 @@ ORG &FD00
     ENDBLOCK &100
 }
 
+; Helper 2's own pages: not helpers a user runs (each, run, returns), so at
+; the end of the image, leaving the low numbers for helpers to come
+SH_PG_HOOKS   = 48          ; the hooks' image and its copy loop
+SH_PG_INSTALL = 49          ; the vectors, the state, the redirector
+SH_PG_MORE    = 50          ; the page back after a soft BREAK, again, messages
+SH_PG_PARSER  = 51          ; the *SR parser's image
+SH_PG_COPY    = 52          ; the parser copied out, both pages relocated
+
 ; Page 2
 ; the screen redirector, with the Master's shadow screens
-; (docs/dev/shadow-screen-plan.md).  On a Master it takes a page at OSHWM
-; for the hooks in shadowhooks.asm (BYTEV, WORDV, CLIV), raising OSHWM and,
+; (docs/dev/shadow-screen-plan.md).  On a Master it takes two pages at OSHWM
+; for the hooks in shadowhooks.asm (BYTEV, WORDV, CLIV) and the *SR parser
+; in shadowsr.asm above them, raising OSHWM and,
 ; when BASIC is the language with no program, BASIC's PAGE with it; then it
 ; tells the Pi the shadow state and runs the redirector (helper 24's code).
 ; With a program in memory it refuses: run it first (from !BOOT), or use
-; helper 24.  On a BBC B or B+ it is helper 24.  Pages 25 and 26 carry on.
+; helper 24.  On a BBC B or B+ it is helper 24.  Pages 48-52 carry on.
 ; BREAK puts CLIV, BYTEV, WORDV and WRCHV back (MEASURED, Beebium Master),
 ; so run it again after one, as before.
 {
@@ -685,12 +694,12 @@ ORG &FD00
   BNE notin
   DEY
   BPL sigloop
-  LDA #27 : LDY #LO(sh27_again-1)   ; in already: page 27, then 26
+  LDA #SH_PG_MORE : LDY #LO(sh27_again-1)   ; in already: page 50, then 49
   JMP &FDF7
 .notin
-  LDA #27 : LDY #LO(sh27_below-1)   ; the hooks' page below OSHWM already? (page 27)
+  LDA #SH_PG_MORE : LDY #LO(sh27_below-1)   ; the hooks' page below OSHWM already? (page 50)
   JMP &FDF7
-.*sh2_take                  ; no: take a page
+.*sh2_take                  ; no: take two pages
   BIT atreset               ; at a reset: BASIC comes in after, at the new PAGE
   BMI raise
   LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
@@ -722,17 +731,17 @@ ORG &FD00
   LDX #sh27_msg_prog-sh27_msgs
   JMP refuse
 .raise
-  LDA #131 : JSR OSBYTE     ; Y = OSHWM's page: the hooks' page
+  LDA #131 : JSR OSBYTE     ; Y = OSHWM's page: the hooks' page, the parser's above
   STY tpage
-  INY
+  INY : INY
   TYA : TAX
-  LDA #180 : LDY #0 : JSR OSBYTE   ; OSHWM a page up (MEASURED, S4)
+  LDA #180 : LDY #0 : JSR OSBYTE   ; OSHWM two pages up (MEASURED, S4)
   LDA movepage
   BEQ copy
   ; BASIC's PAGE up with it, and NEW there: the program is empty, so this
   ; is what NEW leaves (MEASURED, Beebium BASIC IV): &0D &FF at PAGE, TOP =
   ; LOMEM = VARTOP = PAGE+2, the variable and FN chains at &480-&4FF clear
-  LDX tpage : INX
+  LDX tpage : INX : INX
   STX &18
   STX newp+2 : STX newp2+2
   LDA #13
@@ -750,12 +759,12 @@ ORG &FD00
   DEX
   BPL clrvars
 .copy
-  LDX tpage                 ; page 25 copies the hooks there
-  LDA #25 : LDY #LO(sh25_copy-1)
+  LDX tpage                 ; page 48 copies the hooks there
+  LDA #SH_PG_HOOKS : LDY #LO(sh25_copy-1)
   JMP &FDF7
 
-.refuse                     ; X = the message, which page 27 prints
-  LDA #27 : LDY #LO(sh27_say-1)
+.refuse                     ; X = the message, which page 50 prints
+  LDA #SH_PG_MORE : LDY #LO(sh27_say-1)
   JMP &FDF7
 
 .sigtext  EQUS "PiS"
@@ -1384,8 +1393,8 @@ CLEAR RP_SCRATCH, RP_SCRATCH + &100
 ASSERT rp_fred - &FD00 = &CF             ; RP_FRED_IN_PAGE
 
 ; ---------------------------------------------------------------------------
-; Pages 24-26 : helper 24, the redirector without shadow screens, and pages
-; 25-27, which helper 2 runs on.  Pages 28-30 : reserved for future helpers
+; Page 24 : helper 24, the redirector without shadow screens; pages 48-52
+; (SH_PG_*) are the ones helper 2 runs on.  Pages 25-30 : free for future helpers
 ;
 ; Free slots, so a new helper can be added without moving the explorer's
 ; pages and rewriting every GOTOPAGE in it.  Each answers like any finished
@@ -1545,13 +1554,13 @@ ec_live = editcursor+&27    ; +0 the INSV stub has run since the reset, +2 REMV
   ENDBLOCK &1800
 }
 
-; Page 25 (not a helper: run by itself it returns)
+; Page 48 (SH_PG_HOOKS; not a helper: run by itself it returns)
 ; helper 2's hooks, assembled here for this page; copied to the page helper 2
 ; took at OSHWM, at the same offset, so only the high bytes of their operands
-; that name this page change (page 26)
+; that name this page or the parser's change (pages 51, 52)
 SHADOW_TEST = 0
 SH_IMG_OFF = 5
-SH_TRAMP = 256-9            ; in the hooks' page: a copy of PAGESWITCH (page 26)
+SH_TRAMP = 256-9            ; in the hooks' page: a copy of PAGESWITCH (page 49)
 ORG &FD00
     PAGERTS
     ASSERT P% = &FD00+SH_IMG_OFF
@@ -1568,14 +1577,14 @@ ASSERT SH_IMG_OFF + sh_end - sh_start <= SH_TRAMP
     INY
     CPY #sh_end-sh_start
     BNE sh25_loop
-    LDA #26 : LDY #LO(sh26_install-1)
+    LDA #SH_PG_COPY : LDY #LO(sh29_copy-1)   ; X = the page still
     JMP &FDF7
     PAGESWITCHORG
     PAGESWITCH
-    ENDBLOCK &1900
+    ENDBLOCK SH_PG_HOOKS*&100
 
-; Page 26 (not a helper: run by itself it returns)
-; helper 2 again: the hooks' page relocated and the vectors hooked, then the
+; Page 49 (SH_PG_INSTALL; not a helper: run by itself it returns)
+; helper 2 again: the vectors hooked (pages 48, 51, 52 have put the hooks in), then the
 ; shadow state told to the Pi through the hooks themselves, the MODE, and the
 ; redirector (helper 24 at &FD09)
 {
@@ -1583,15 +1592,6 @@ ORG &FD00
     PAGERTS
 .*sh26_install              ; X = the hooks' page
     STX tp
-    STX wr+2
-    LDY #SH_NRELOC-1
-.reloc                      ; each high byte that names page &FD (as assembled)
-    LDX table,Y             ; becomes the hooks' page
-    LDA tp
-.wr
-    STA &FF00+SH_IMG_OFF,X
-    DEY
-    BPL reloc
     LDA #234 : LDX #0 : LDY #&FF : JSR OSBYTE
     TXA : AND #&80          ; &80: a Tube (OSBYTE 234 gives &FF)
     LDX tp : STX fl+2
@@ -1618,7 +1618,7 @@ ORG &FD00
     BPL hook
     PLP
     JMP sh26_state
-.*sh26_again                ; X = the hooks' page (page 27, when they are in already):
+.*sh26_again                ; X = the hooks' page (page 50, when they are in already):
     STX tp                  ; the switch to helper 24 below copies PAGESWITCH there
 .sh26_state
     LDA #114 : LDX #0 : JSR OSBYTE   ; the next MODE's shadow flag: these two
@@ -1661,7 +1661,6 @@ ORG &FD00
     PAGERTS
 
 .tp      EQUB 0
-.table   SH_RELOC_TABLE
 .chain   EQUB SH_IMG_OFF+sh_chain_cli+1-sh_start, 0
          EQUB SH_IMG_OFF+sh_chain_byte+1-sh_start, 0
          EQUB SH_IMG_OFF+sh_chain_word+1-sh_start
@@ -1671,10 +1670,10 @@ ORG &FD00
 
     PAGESWITCHORG
     PAGESWITCH
-    ENDBLOCK &1A00
+    ENDBLOCK SH_PG_INSTALL*&100
 }
 
-; Page 27 (not a helper: run by itself it returns)
+; Page 50 (SH_PG_MORE; not a helper: run by itself it returns)
 ; what of helper 2 does not fit in page 2: taking back the hooks' page after
 ; a soft BREAK (sh27_below), the way back in when the hooks are in already
 ; (sh27_again), and its messages (sh27_say)
@@ -1682,8 +1681,8 @@ ORG &FD00
 ORG &FD00
     PAGERTS
 .*sh27_below               ; a soft BREAK keeps OSHWM but puts the vectors
-    LDA #131 : JSR OSBYTE   ; back (MEASURED, Master): the page below OSHWM is
-    DEY                     ; then still the hooks' (their signature at +5).
+    LDA #131 : JSR OSBYTE   ; back (MEASURED, Master): two pages below OSHWM is
+    DEY : DEY               ; then still the hooks' (their signature at +5).
     STY sig27+2             ; Take it again - no raise, BASIC untouched -
     LDX #2                  ; rather than climbing a page and copying the
 .sig27loop                  ; hooks over the program there
@@ -1693,24 +1692,24 @@ ORG &FD00
     BNE take
     DEX
     BPL sig27loop
-    TYA : TAX               ; X = that page: page 25 copies the hooks in again
-    LDA #25 : LDY #LO(sh25_copy-1)
+    TYA : TAX               ; X = that page: page 48 copies the hooks in again
+    LDA #SH_PG_HOOKS : LDY #LO(sh25_copy-1)
     JMP &FDF7
 .take
     LDA #2 : LDY #LO(sh2_take-1)
     JMP &FDF7
 .sig27text EQUS "PiS"
 .*sh27_again
-    LDA #131 : JSR OSBYTE   ; Y = OSHWM's page: still above the hooks'?  (A
-    CPY &20B                ; BREAK puts OSHWM back; were the vectors left,
-    BEQ rehwm               ; BASIC would land on the hooks)
+    LDX &20B : INX : INX    ; OSHWM still above the hooks and the parser?  (A
+    STX hwm                 ; BREAK puts OSHWM back; were the vectors left,
+    LDA #131 : JSR OSBYTE   ; BASIC would land on them)
+    CPY hwm
     BCS hwmok
-.rehwm
-    LDX &20B : INX
+    LDX hwm
     LDA #180 : LDY #0 : JSR OSBYTE
 .hwmok
     LDX &20B                ; the state again, and the screen copy
-    LDA #26 : LDY #LO(sh26_again-1)
+    LDA #SH_PG_INSTALL : LDY #LO(sh26_again-1)
     JMP &FDF7
 .*sh27_say                  ; X = the message
     LDA sh27_msgs,X
@@ -1720,28 +1719,145 @@ ORG &FD00
     BNE sh27_say
 .said
     PAGERTS
+.hwm EQUB 0
 .*sh27_msgs
 .*sh27_msg_prog   EQUS "A program is in memory: NEW, then helper 2 again, or helper 24 (PAGE stays)", 13, 0
 .*sh27_msg_lang   EQUS "Helper 2 needs BASIC as the language: or use helper 24", 13, 0
-    PRINT "page 27 (helper 2) spare bytes:", &FDF7-P%
+    PRINT "page 50 (helper 2) spare bytes:", &FDF7-P%
     PAGESWITCHORG
     PAGESWITCH
-    ENDBLOCK &1B00
+    ENDBLOCK SH_PG_MORE*&100
 }
 
+; Page 51 (SH_PG_PARSER; not a helper: run by itself it returns)
+; helper 2's *SR parser (shadowsr.asm), assembled a page above the hooks
+; (&FE05) and carried here, at the hooks' offset: it fills the page, so
+; page 52 copies it out
+CLEAR &FE00, &FF00
+INCLUDE "shadowsr.asm"
+{
+ORG &FD00
+    PAGERTS
+    ASSERT P% = &FD00+SH_IMG_OFF
+    COPYBLOCK sr_start, sr_end, &FD00+SH_IMG_OFF
+    ORG &FD00+SH_IMG_OFF+sr_end-sr_start
+    PAGESWITCHORG
+    PAGESWITCH
+    ENDBLOCK SH_PG_PARSER*&100
+}
+CLEAR &FE00, &FF00
+
+; Page 52 (SH_PG_COPY; not a helper: run by itself it returns)
+; helper 2 again: the parser into the page above the hooks', then every
+; listed high byte in both pages - each names one of the two pages as
+; assembled (&FD, &FE) - moved to the pages they are in; page 49 carries on.
+; Page 51 is read from a copy loop put in the hooks' page, past their image
+; (where the parser's block goes later): the JIM window can show only one
+; page, and page 51 has no room for its own loop.  A page's bytes come back
+; as the 6502code.bin has them each time it is selected (helpers.c), so the
+; hooks' page comes back from the loop in X, not in tp29.
+SH29_LOOP = SH_IMG_OFF + sh_end - sh_start    ; the loop's offset in the hooks' page
+{
+ORG &FD00
+    PAGERTS
+.*sh29_copy                  ; X = the hooks' page
+    STX tp29
+    STX lp+2
+    LDY #loop_end-loop-1
+.put                         ; the loop into the hooks' page
+    LDA loop,Y
+.lp
+    STA &FF00+SH29_LOOP,Y
+    DEY
+    BPL put
+    LDA tp29                 ; ... its store into the parser's page, and the
+    STA lp2+2                ; hooks' page for the way back
+    STA lp3+2
+    STA jl0+2
+.lp3
+    STA &FF00+SH29_LOOP+back+1-loop
+    TAX
+    INX
+    TXA
+.lp2
+    STA &FF00+SH29_LOOP+dst+2-loop
+.jl0
+    JMP &FF00+SH29_LOOP      ; the hooks' page
+.loop                        ; runs in the hooks' page
+    LDA #SH_PG_PARSER : STA &FC88   ; the parser's page into the JIM window, then a wait: the
+    LDY #0                   ; window fills from its low end, and a read of its
+.w1                          ; top too soon after the switch got the old byte
+    DEY                      ; (MEASURED: its last byte came out 0)
+    BNE w1
+    LDY #sr_end-sr_start-1
+.ll
+    LDA &FD00+SH_IMG_OFF,Y
+.dst
+    STA &FF00+SH_IMG_OFF,Y
+    DEY
+    CPY #&FF
+    BNE ll                   ; (relative: the same where the loop runs)
+.back
+    LDX #0                   ; the hooks' page (written above)
+    LDA #SH_PG_COPY : STA &FC88     ; back here, with the same wait
+.w2
+    DEY
+    BNE w2
+    JMP sh29_reloc
+.loop_end
+.sh29_reloc                  ; X = the hooks' page
+    STX tp29
+    TXA                      ; the move: assembled at &FD and &FE, now at tp29 and tp29+1
+    SEC
+    SBC #HI(IMG_BASE)
+    STA delta
+    LDX tp29
+    LDY #SH_NRELOC-1
+    LDA #LO(tablea)
+    JSR reloc
+    LDX tp29
+    INX
+    LDY #SR_NRELOC-1
+    LDA #LO(tableb)
+    JSR reloc
+    LDX tp29                 ; page 49: the vectors
+    LDA #SH_PG_INSTALL : LDY #LO(sh26_install-1)
+    JMP &FDF7
+.reloc                       ; X = the page, Y = the table's last, A = LO(the table)
+    STX rd+2
+    STX wr+2
+    STA tb+1
+.relocl
+.tb
+    LDX &FD00,Y              ; an offset in that page's image
+.rd
+    LDA &FF00+SH_IMG_OFF,X
+    CLC
+    ADC delta
+.wr
+    STA &FF00+SH_IMG_OFF,X
+    DEY
+    BPL relocl
+    RTS
+.tp29    EQUB 0
+.delta   EQUB 0
+.tablea  SH_RELOC_TABLE
+.tableb  SR_RELOC_TABLE
+    ASSERT SH29_LOOP + loop_end - loop <= SH_TRAMP
+    PRINT "page 52 (helper 2) spare bytes:", &FDF7-P%
+    PAGESWITCHORG
+    PAGESWITCH
+    ENDBLOCK SH_PG_COPY*&100
+}
+
+; Pages 25-29: free for future helpers
+FOR n, 25, 29
 {
     ORG &FD00
     PAGERTS
-
-    ENDBLOCK &1C00
+    ENDBLOCK n*&100
 }
-
-{
-    ORG &FD00
-    PAGERTS
-
-    ENDBLOCK &1D00
-}
+NEXT
 
 {
     ORG &FD00
@@ -2802,4 +2918,4 @@ NEXT
 
 .end
 
-SAVE "../firmware/Pi1MHz/6502code.bin" , 0, &3000
+SAVE "../firmware/Pi1MHz/6502code.bin" , 0, (SH_PG_COPY+1)*&100
