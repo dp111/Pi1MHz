@@ -17,11 +17,13 @@
 #include "services.h"
 #include "BeebSCSI/fatfs/ff.h"
 #include "ramprobe.h"
+#include "settings_helper.h"
 
 /* One 256-byte page per helper entry point, 0..52 - the page the Beeb runs
    when it asks for helper n.  It is exactly as many pages as 6502code.bin
    carries, so the bank select below rejects a helper number that has no
-   page rather than running whatever follows.  2 is the screen redirector
+   page rather than running whatever follows.  1 is the status page and
+   settings editor (a terminal for settings_helper.c); 2 is the screen redirector
    with shadow screens and 24 the one without; 17 is the SD card explorer,
    and 31-45 are the pages it chains through while it runs; 18 is FujiNet,
    19 the serial redirector, 20 the telnet daemon, 21 VFS, 22 and 23 the RAM probe
@@ -79,7 +81,7 @@ static volatile uint8_t  help_front;
 /* The help screen (helper 0, and the Pi's boot splash).
 
    One printf template, 40 columns wide for the Beeb's text screen.  It is
-   26 rows, and each user ROM after the first adds one (32 at most), so
+   27 rows, and each user ROM after the first adds one (33 at most), so
    it is longer than a 25-row screen: helper 0 prints it in paged mode.
    src/tests/helpers (which pulls the #defines out of this file) checks it
    with worst-case values, so an edit that wraps a line fails there, not
@@ -108,6 +110,7 @@ static volatile uint8_t  help_front;
    "  or *FX147,%d,n then *GO/GOIO FD00\r\n"                             \
    " n  Helper    (CTRL-BREAK after a ROM)\r\n"                          \
    " 0  This help\r\n"                                                   \
+   " 1  Status, settings (Pi1MHz.cfg)\r\n"                               \
    " 2  Screen redirector (+shadow)\r\n"                                 \
    " 3  ADFS               ADFS.rom\r\n"                                 \
    " 4  MMFS               SWMMFS.rom\r\n"                               \
@@ -422,6 +425,7 @@ void helpers_init( uint8_t instance , uint8_t address)
 
         // register call backs
         Pi1MHz_Register_Memory(WRITE_FRED, address, helpers_bank_select );
+        settings_helper_init();          /* helper 1's half on the Pi */
         /* Prime once here, before anything can be playing, so the FIQ path
            can never be the first to touch the mailbox - then keep it fresh
            from the poll loop. */

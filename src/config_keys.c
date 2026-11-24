@@ -163,6 +163,24 @@ const config_key_t config_keys[] = {
 
 const size_t config_keys_count = sizeof config_keys / sizeof config_keys[0];
 
+/* Keys read with a computed name (a prefix, then a number): not rows of the
+   editor's pages - it lists the ones the file has on its last page, with
+   this help. */
+#define KEY_FAMILY(prefix, h)          { S_SERVICE, prefix, CK_TEXT, 0, 0, "", NULL, h }
+static const config_key_t config_key_families[] = {
+   KEY_FAMILY("modem_phone_", "The WiFi modem's phone book: modem_phone_1=host:port, dialled by ATDT1"),
+};
+
+const config_key_t *config_key_family(const char *name)
+{
+   for (size_t i = 0; i < sizeof config_key_families / sizeof config_key_families[0]; i++) {
+      const char *prefix = config_key_families[i].name;
+      if (strncasecmp(name, prefix, strlen(prefix)) == 0)
+         return &config_key_families[i];
+   }
+   return NULL;
+}
+
 const config_key_t *config_key_find(const char *name)
 {
    for (size_t i = 0; i < config_keys_count; i++)

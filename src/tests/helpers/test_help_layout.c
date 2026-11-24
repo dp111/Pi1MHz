@@ -42,8 +42,8 @@ int main(void)
    printf("typical: %u rows, widest %u\n", rows, widest);
    ok(over == 0, "typical: every line fits 40 columns");
    /* This dirty-tree describe makes the version line exactly 40 columns,
-      which costs a row: 28 rows here, one fewer with a shorter describe. */
-   ok(rows == 28, "typical: 28 rows with a 40-column version line (printed paged)");
+      which costs a row: 29 rows here, one fewer with a shorter describe. */
+   ok(rows == 29, "typical: 29 rows with a 40-column version line (printed paged)");
 
    /* Worst case: every substituted value at its widest.  The revision code
       is shown without its flag bits, so it is at most 6 hex digits, and the
@@ -56,7 +56,7 @@ int main(void)
    rows = rows_of(buf, &widest, &over);
    printf("worst:   %u rows, widest %u\n", rows, widest);
    ok(over <= 1, "worst case: only the version line may wrap");
-   ok(rows <= 28u, "worst case, no user ROMs: 28 rows at most (the version line may wrap)");
+   ok(rows <= 29u, "worst case, no user ROMs: 29 rows at most (the version line may wrap)");
    unsigned none_rows = rows;
 
    /* All six user ROMs, each name longer than fits: one row each, cut a

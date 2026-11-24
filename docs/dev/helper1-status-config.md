@@ -1,7 +1,8 @@
 # Helper 1: status page and Pi1MHz.cfg editor
 
-STATUS 2026-11-24: PROPOSED, implemented on branch `helper1-status`.  Host
-tested only; not run on a BBC or a Pi.
+STATUS 2026-11-24: PROPOSED; implemented on branch `helper1-status` and host
+tested (src/tests/cfgkeys, src/tests/settings: the C side, and the 6502 page
+on py65 against it).  Not yet run on a BBC or a Pi.
 
 Helper 1 shows a one-screen summary of the Pi (firmware, network, storage,
 devices) on the Beeb, and from there an editor for `Pi1MHz.cfg`.  The Pi does
@@ -17,7 +18,6 @@ One services-port command, range 120-121 (`SERVICE_CMD_SETTINGS_*`,
       +0  120 start (show the status page) / 121 a key
       +1  the key (OSRDCH's code; cursor keys &88-&8B with *FX4,1)
       +2  text window width - 1     (OSBYTE 160: &30A - &308)
-      +3  text window height - 1    (&309 - &30B)
     result (command register)
       0   text ready: print it, read a key, send it
       1   text ready: print it and leave
@@ -33,7 +33,7 @@ the poll composes the reply in the main loop, where it may read the card
 explorer's buffers, recorded in services.h's fixed regions.  Unlike
 helper 0 it does not use &FFE000, the MMFS sector buffer.
 
-The 6502 page (page 1 of 6502code.bin, ~170 bytes) saves and restores
+The 6502 page (page 1 of 6502code.bin, 239 of its 247 bytes) saves and restores
 *FX4 and *FX229 (cursor keys as codes, ESC as 27) and keeps them in its own
 page, which the helper never leaves while it runs.  An old kernel that
 does not claim command 120 echoes &FF (busy) for ever: the 20 s timeout
@@ -58,8 +58,8 @@ Completeness is enforced by a host test, `src/tests/cfgkeys`:
 - A call with a non-literal key that the script does not know about fails
   the test with its file and line: whoever adds one must either use a
   literal or teach the script (it has a short, commented list of the
-  indirect reads that exist: the teletext server array and the modem
-  phone book family).
+  indirect reads that exist: the teletext server array, the modem phone
+  book family, the store's own readers and the editor's comparison).
 - Every key read must be in the table, every table key must be read
   somewhere (no stale entries), and every table key must appear in
   `docs/user/configuration.md`.
@@ -68,22 +68,37 @@ Completeness is enforced by a host test, `src/tests/cfgkeys`:
 
 So adding a `config_get("new_key")` without a table row fails CI.
 
-Keys read through a family (`modem_phone_1`..`99`) are not table rows;
-the editor lists any key in the file that is not in the table on a last
-"Other keys in your file" page, where it can be changed or removed as text.
+Keys read through a family (`modem_phone_1`..`99`) are `KEY_FAMILY` rows
+(the checker insists on one per family it finds), not editor pages: the
+editor lists any key in the file that is not in the table on a last "Other
+keys in your file" page, where it can be changed or removed as text, with
+the family's help if it belongs to one and "not a key this firmware reads
+(a typo?)" if not.
 
 ## UI
 
 Status (any MODE, B/B+/Master, Tube or not): plain lines cut to the text
 window's width, so a 20-column MODE stays one line per row:
 
-    Pi1MHz V1.42-3-gabcdef 241124 R
-    Pi 3B+ 1400MHz 47.2C up 2h05m
-    Config  Pi1MHz.cfg, 23 keys
-    Network WiFi HomeNet: connected
-    IP      192.168.0.42 (DHCP)
-    ...
-    E settings  R refresh  other keys leave
+    Pi1MHz V1.42-1-gtest 241124 R
+    Pi       902120 1000MHz 47.3C up 2h05m
+    Config   Pi1MHz.cfg, 23 keys
+    Network  WiFi HomeNet: connected
+    IP       192.168.0.42 (DHCP)
+    Web      http://192.168.0.42/
+    Signal   -52 dBm
+    Storage  SD card
+    Discs    BeebSCSI3, VFS BeebVFS0
+    Devices  SCSI M5000 Teletext Mouse
+             Serial
+    Services none
+    USB      mouse none, drive none
+
+    E settings  R refresh  other: leave
+
+(src/tests/settings' stub values.)  No wall-clock time: the Pi has no clock
+of its own - *TIME asks an NTP server each time - so the uptime stands in.
+The Pi line is helper 0's (board revision code and ARM clock).
 
 Editor (MODE 7, like the SD explorer): one page per section of the table
 (longer sections split), 17 keys a page, the selected key's help, default
@@ -126,7 +141,10 @@ while typed (a telnet or serial-redirect session mirrors the screen).
   refused (the parser would cut or trim them: there is no quoting).
 
 The result is written with `filesystemWriteFileSafe` (write `.new`, read it
-back, swap through `.bak`).  `Beeb_write_protect` refuses the save, as it
+back, swap through `.bak`).  Before that the file is read again and
+compared with the copy the editor opened: if anything changed it meanwhile
+(the web pages, MTP, a read that failed either time), the save is refused
+rather than writing the editor's edits over a file it has not seen.  `Beeb_write_protect` refuses the save, as it
 refuses every other Beeb-initiated write.  Only `/Pi1MHz/Pi1MHz.cfg` is
 ever written; never a disc image or a VFS volume.
 

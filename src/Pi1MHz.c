@@ -206,6 +206,16 @@ const char *Pi1MHz_EmulatorName(unsigned int idx)
    return (idx < NUM_EMULATORS) ? emulator[idx].name : "?";
 }
 
+bool Pi1MHz_EmulatorEnabled(const char *name, uint8_t *address)
+{
+   for (unsigned int i = 0; i < NUM_EMULATORS; i++)
+      if (strcmp(emulator[i].name, name) == 0) {
+         *address = emulator[i].address;
+         return emulator[i].enable == 1;
+      }
+   return false;
+}
+
 // Memory for VPU to read FRED and JIM
 static volatile uint32_t * const Pi1MHz_Memory_VPU = (uint32_t *)Pi1MHz_MEM_BASE;
 

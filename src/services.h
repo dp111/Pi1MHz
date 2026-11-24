@@ -33,7 +33,9 @@
 #define SERVICE_CMD_SECURE_LAST  113u
 #define SERVICE_CMD_FUJI_FIRST  114u  /* FujiNet device for fn-rom - fujibus_service.c */
 #define SERVICE_CMD_FUJI_LAST   119u  /* 114 = FujiBus exchange; the rest reserved */
-/* 120..255 unallocated */
+#define SERVICE_CMD_SETTINGS_FIRST 120u /* helper 1: status page, cfg editor - settings_helper.c */
+#define SERVICE_CMD_SETTINGS_LAST  121u /* 120 = start, 121 = a key */
+/* 122..255 unallocated */
 
 /* ---- fixed regions of the services area ----------------------------------
    Offsets from DISC_RAM_BASE that a module uses at a fixed place, so the next one can see
@@ -41,11 +43,16 @@
      &800000-&BFFFFF  shared memory (ramprobe.h, RP_SHARED): the program area's first 4 MB
                       (docs/advanced.md), which the probe also serves over HTTP, /bbc/shared
      &E00000-&E100FF  the RAM probe's report (&100) and peek/poke data (64 KB), ramprobe.c:
-                      only once its install line has been typed on the BBC */
+                      only once its install line has been typed on the BBC
+     &DA0000-&DA0FFF  helper 1's text for the Beeb to print, settings_helper.c (the program
+                      area, beside the SD explorer's &D00000-&D9xxxx)
+*/
 #define SERVICES_SHARED_FIRST   0x800000u
 #define SERVICES_SHARED_LAST    0xBFFFFFu
 #define SERVICES_RAMPROBE_FIRST 0xE00000u
 #define SERVICES_RAMPROBE_LAST  0xE100FFu
+#define SERVICES_SETTINGS_TEXT  0xDA0000u
+#define SERVICES_SETTINGS_SIZE  0x1000u
 
 /* ---- untrusted-input bounds checks -------------------------------------
    Every service takes an offset and a length from the Beeb, so this is one
@@ -98,6 +105,8 @@ _Static_assert(SERVICE_CMD_NET_LAST     < SERVICE_CMD_WIFI_FIRST, "net overlaps 
 _Static_assert(SERVICE_CMD_WIFI_LAST < SERVICE_CMD_SECURE_FIRST,  "ElkWiFi overlaps secure");
 _Static_assert(SERVICE_CMD_FUJI_FIRST   <= SERVICE_CMD_FUJI_LAST,    "FujiNet range inverted");
 _Static_assert(SERVICE_CMD_SECURE_LAST  < SERVICE_CMD_FUJI_FIRST,    "secure overlaps FujiNet");
+_Static_assert(SERVICE_CMD_SETTINGS_FIRST <= SERVICE_CMD_SETTINGS_LAST, "settings range inverted");
+_Static_assert(SERVICE_CMD_FUJI_LAST    < SERVICE_CMD_SETTINGS_FIRST, "FujiNet overlaps settings");
 
 /* What a Beeb sees when a service is not there.  Three states, deliberately
    distinguishable, because a ROM has to tell them apart:

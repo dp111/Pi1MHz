@@ -33,7 +33,7 @@ part of the standard firmware set.
 | n | What it does | ROM file used |
 |---|---|---|
 | 0 | Shows the help screen (version, build date, Pi model, temperature, this list, and the file each of helpers 10-15 would load). When it is longer than the screen it stops at each screenful: press any key to go on, Escape to stop. That works from the Beeb's keyboard, over the serial redirector and over telnet | - |
-| 1 | Status - **not implemented yet** | - |
+| 1 | Shows the Pi's status - firmware, network and IP address, storage, discs, devices - and from there (`E`) an editor for `Pi1MHz.cfg`. See [Status and settings](#status-and-settings-helper-1) | - |
 | 2 | Enables the screen redirector: everything the Beeb prints also appears on the Pi's HDMI output. On a Master it follows the shadow screens too, which raises PAGE by two pages. See [Screen and video](screen-and-video.md) | - |
 | 3 | Loads ADFS into sideways RAM | `/Pi1MHz/ADFS.rom` |
 | 4 | Loads MMFS into sideways RAM | `/Pi1MHz/SWMMFS.rom` |
@@ -53,6 +53,64 @@ part of the standard firmware set.
 | 24 | The screen redirector without shadow screens: PAGE stays where it is. Helper 2 runs this on a BBC B or B+ | - |
 
 After loading a ROM press **CTRL-BREAK** so the OS notices it.
+
+## Status and settings (helper 1)
+
+`X%=1:CALL &FC88` (or `*FX147,136,1` then `*GO FD00`, `*GOIO FD00` with a
+Tube) shows what the Pi is doing, in whatever MODE you are in:
+
+    Pi1MHz V1.42 241124 R
+    Pi       902120 1000MHz 47.3C up 2h05m
+    Config   Pi1MHz.cfg, 23 keys
+    Network  WiFi HomeNet: connected
+    IP       192.168.0.42 (DHCP)
+    Web      http://192.168.0.42/
+    Signal   -52 dBm
+    Storage  SD card
+    Discs    BeebSCSI0, VFS BeebVFS0
+    Devices  SCSI M5000 Teletext Mouse Serial
+    Services WiFi-ROM Net
+    USB      mouse none, drive none
+
+    E settings  R refresh  other: leave
+
+`R` shows it again (the signal strength appears from the second showing);
+any other key except `E` leaves.
+
+`E` opens the settings editor, in MODE 7. It lists every setting
+`Pi1MHz.cfg` can hold (see [Configuration](configuration.md)), a section
+to a page, with the chosen one's meaning, default and allowed values at
+the bottom.
+
+| Key | Does |
+|---|---|
+| Cursor up/down | Choose a setting (on to the next page at the end) |
+| Cursor left/right | Previous/next page |
+| RETURN | On/off and multiple-choice settings: the next value. Others: type a new value (DELETE rubs out, CTRL-U clears, RETURN accepts, ESCAPE cancels) |
+| `D` | Back to the default: the line in the file is commented out |
+| `S` | Save to `Pi1MHz.cfg` |
+| `R` | Restart the Pi (after saving) |
+| ESCAPE | Leave (press it twice to throw away unsaved changes) |
+
+A `*` beside a setting means changed but not saved; `!` means saved but not
+in use yet. **Every setting takes effect only when the Pi restarts**: the
+Pi reads the file once, when it starts. `R` restarts it for you; press
+CTRL-BREAK on the Beeb once the Pi is back (a few seconds), as after any
+Pi restart.
+
+Saving changes only the lines you changed: your comments, the order of
+the file and any settings the editor does not know stay as they were (they
+are listed, and can be changed, on the last page). A value cannot contain
+`#`, which starts a comment, and passwords are shown as `(set)`, never in
+full. The file is written safely: the new copy is read back and checked before
+it replaces the old one, so a failed write leaves the old file as it was.
+The editor refuses to save
+when `Beeb_write_protect` is on, or when the file was changed some other
+way (the web pages, USB) while it was open: press ESCAPE and `E` to
+start again from the new file.
+
+The editor needs the cursor keys, so over telnet use a client that sends
+them; the status page works with any.
 
 ## MMFS and MMFS2
 

@@ -390,6 +390,16 @@ void hd_card_service(void)
    }
 }
 
+bool hd_card_restart_request(void)
+{
+   if (!hd_initialised)
+      return false;
+   unsigned int cpsr = _disable_interrupts_cspr();
+   fx_register[IRQ_NUM] = HD_CARD_REBOOT;
+   _restore_cpsr(cpsr);
+   return true;
+}
+
 static void hd_emulator_write_scsijuke(unsigned int gpio)
 {
    hd_juke_pending = 0x100u | (uint16_t)GET_DATA(gpio);

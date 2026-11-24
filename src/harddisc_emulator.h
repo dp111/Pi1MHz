@@ -13,6 +13,10 @@ void hd_audio_service(void);
 /* Transfer diagnostics for /status */
 void hd_juke_service(void);
 void hd_card_service(void);
+/* Ask for the restart *FX147,203,3 makes (eject, then reboot), from the main
+   loop: helper 1's R.  The SCSI poll does it, between commands.  False if the
+   hard disc emulator is not running, so nothing would. */
+bool hd_card_restart_request(void);
 void hd_juke_request(uint8_t dir);
 uint32_t hd_diag_flags(void);
 extern uint32_t hd_ev_writes, hd_ev_reads, hd_ev_sel;

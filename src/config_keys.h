@@ -49,6 +49,11 @@ extern const size_t       config_keys_count;
 /* The row for name (any case), or NULL. */
 const config_key_t *config_key_find(const char *name);
 
+/* For a key the table has no row for, but whose name is one of a family the
+ * firmware reads (modem_phone_<n>): the family's row, its name the prefix.
+ * NULL for any other name. */
+const config_key_t *config_key_family(const char *name);
+
 /* Can value be stored for this key?  NULL if so, else why not, for the
  * user ("a number 0-255").  For every type: no '#' (it starts a comment),
  * no control characters, no space at either end (the parser trims them). */

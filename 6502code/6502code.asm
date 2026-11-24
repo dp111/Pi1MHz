@@ -644,11 +644,90 @@ ORG &FD00
   PAGESWITCH
   ENDBLOCK &000
 }
-; page 1 status screen
+; Page 1: the status page and the Pi1MHz.cfg editor (helper 1).
+; A terminal for the Pi, which does the rest (src/settings_helper.c,
+; docs/dev/helper1-status-config.md): it sends a key in the command block at
+; &FFFF00 (+0 command: 120 start, 121 a key; +1 the key; +2 the text
+; window's width less one), waits for the answer, prints the text the Pi
+; left at &DA0000 up to its &FF, and then either reads a key and goes
+; round again (answer 0) or leaves (1).  An answer that never comes - a
+; kernel without the service echoes &FF, busy, for ever - ends it after
+; about 20 s rather than hanging the machine.  *FX4,1 and *FX229,1 while it
+; runs (cursor keys and ESC as codes, for the editor), put back as they
+; were.  It never switches page, so its variables live in the page.
+SET_CMD_START = 120
+SET_CMD_KEY   = 121
+SET_TEXT_HI   = &DA
 {
-    ORG &FD00
+ORG &FD00
+    LDA #4   : LDX #1 : LDY #0 : JSR OSBYTE : STX old4
+    LDA #229 : LDX #1 : LDY #0 : JSR OSBYTE : STX old229
+    LDA #SET_CMD_START : STA cmd
+.send
+    LDA #160 : LDX #8  : JSR OSBYTE ; X = the text window's left column (&308)
+    STX left+1
+    LDA #160 : LDX #10 : JSR OSBYTE ; X = its right column (&30A)
+    TXA : SEC
+.left
+    SBC #0
+    STA width                       ; the width less one
+    LDA #0   : STA discaccess       ; the command block, &FFFF00
+    LDA #&FF : STA discaccess+1 : STA discaccess+2
+    LDA cmd   : STA discaccess+3
+    LDA key   : STA discaccess+3
+    LDA width : STA discaccess+3
+    LDA #&FF : STA discaccess+4
+    LDX #0 : LDY #0
+    LDA #48 : STA tmo               ; 48 x 65536 polls: about 20 s
+.wait
+    LDA discaccess+4
+    BPL answered
+    DEX : BNE wait
+    DEY : BNE wait
+    DEC tmo : BNE wait
+.noanswer
+    LDA noanswertext,X : JSR OSASCI ; (X is 0 here)
+    INX : CPX #noanswerend-noanswertext : BNE noanswer
+    BEQ leave                       ; always
+.answered
+    STA result
+    LDA #0 : STA discaccess : STA discaccess+1
+    LDA #SET_TEXT_HI : STA discaccess+2
+.print
+    LDA discaccess+3                ; auto increment register
+    CMP #&FF
+    BEQ printed
+    JSR OSWRCH
+    JMP print
+.printed
+    LDA result
+    BNE leave
+    JSR OSRDCH
+    BCC gotkey
+    LDA #126 : JSR OSBYTE           ; an Escape all the same: acknowledge it
+    LDA #27
+.gotkey
+    STA key
+    LDA #SET_CMD_KEY : STA cmd
+    JMP send
+.leave
+    LDA #4   : LDX old4   : LDY #0 : JSR OSBYTE
+    LDA #229 : LDX old229 : LDY #0 : JSR OSBYTE
     PAGERTS
+.noanswertext
+    EQUS 13, "No answer from the Pi", 13
+.noanswerend
+.old4   EQUB 0
+.old229 EQUB 0
+.cmd    EQUB 0
+.key    EQUB 0
+.width  EQUB 0
+.tmo    EQUB 0
+.result EQUB 0
+    PRINT "page 1 (status, settings) spare bytes:", &FE00-9-P%
 
+    PAGESWITCHORG
+    PAGESWITCH
     ENDBLOCK &100
 }
 

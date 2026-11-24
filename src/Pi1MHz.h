@@ -222,6 +222,10 @@ _Static_assert(Pi1MHz_STRUCT_VADDR + sizeof(Pi1MHz_t) <= LOWMEM_VPU_PROGRAM,
 void Pi1MHz_LED(int led);
 void Pi1MHz_Register_Memory(unsigned int access, unsigned int addr, callback_func_ptr function_ptr );
 const char *Pi1MHz_EmulatorName(unsigned int idx);
+/* Is the emulator called name (as in the table) running, and at what FRED
+   base (*address; 0 for one with none)?  After the BBC reset's init, which
+   applies the <name>_addr keys. */
+bool Pi1MHz_EmulatorEnabled(const char *name, uint8_t *address);
 /* name: short, static, shown against this slot in /status's "Poll max us"
    row. The row is positional, so without it every added poller silently
    renumbers the others and the row has to be decoded from the init order. */

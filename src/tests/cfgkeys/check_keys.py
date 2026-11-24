@@ -28,9 +28,11 @@ WRAPPERS = {
 }
 # Reads whose key is computed: (file, text of the key argument) -> keys.
 # A family (a prefix ending in '_') is read with any suffix; families are
-# not table rows - the editor shows them on its "Other keys" page.
+# KEY_FAMILY rows, not pages of the editor, which shows the ones the file has
+# on its "Other keys" page.
 INDIRECT = {
     ("config.c", "key"): [],          # the store's own readers: their caller's key
+    ("settings_helper.c", "sh_name(item)"): [],   # helper 1: any key, to compare with the file
     ("teletext_emulator.c", "names[i]"):
         ["teletext_server1", "teletext_server2", "teletext_server3", "teletext_server4"],
     ("serial_modem.c", "key"): ["modem_phone_"],          # modem_phone_<1-99>
@@ -182,6 +184,12 @@ def main():
         if k.lower() in table:
             errors.append("config_keys.c: %s twice" % k)
         table[k.lower()] = k
+    fams = {m.group(1).lower() for m in re.finditer(r'^\s*KEY_FAMILY\s*\(\s*"([^"]+)"', tab, re.M)}
+    for f in sorted(families):
+        if f.lower() not in fams:
+            errors.append("config_keys.c has no KEY_FAMILY row for the %s keys" % f)
+    for f in sorted(fams - {x.lower() for x in families}):
+        errors.append("config_keys.c has a KEY_FAMILY row for %s, which nothing reads" % f)
     if len(table) < 50:
         errors.append("config_keys.c: only %d rows parsed - has the row format changed?" % len(table))
 

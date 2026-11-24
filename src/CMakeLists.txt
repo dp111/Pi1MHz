@@ -303,9 +303,12 @@ set(core_files
    Pi1MHz.c
    config.c
    config.h
+   config_keys.c
+   config_edit.c
    lib/textparse.c
    ram_emulator.c
    helpers.c
+   settings_helper.c
    chainboot.c
    usb_mouse.c
    usb_storage.c
