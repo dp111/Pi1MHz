@@ -1472,7 +1472,7 @@ ORG &FD00
 
     ; disable Pi cursor
     LDX #0 : JSR cursoronoff
-    JMP dofirstchar
+    BEQ dofirstchar           ; always: cursoronoff ends on Z set (DEY to 0)
 
 .screenwidth
     LDA #0
@@ -1483,7 +1483,10 @@ ORG &FD00
 .dofirstchar
     ; loop read screen characters
     LDA #135 : JSR OSBYTE ; x = Char ; Y screen mode
-    STX newoswrch ; write char to new screen
+    TXA : BNE copychar    ; 0: a cell the MOS cannot read (graphics over it) -
+    LDA #' '              ; send a space, so the Pi's cursor keeps step
+.copychar
+    STA newoswrch ; write char to new screen
 
     DEC xcounter
     BNE loopcopyscreen
@@ -1499,7 +1502,7 @@ ORG &FD00
 
     CMP #32
     BEQ restorecursoroff
-    LDX #1
+    INX
 .restorecursoroff
 .cursoronoff                  ; X = 0 off, 1 on: VDU 23,1,X,0,0,0,0,0,0,0
     LDA #23 : JSR newoswrch+3 ;STA newoswrch ; just the Pi cursor
@@ -1552,6 +1555,7 @@ ec_live = editcursor+&27    ; +0 the INSV stub has run since the reset, +2 REMV
 .ecstub
   EQUB (editcursor+&1A) MOD 256, 0, editcursor MOD 256
 
+  PRINT "page 24 spare bytes:", &FE00-P%
   ENDBLOCK &1800
 }
 

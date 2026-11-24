@@ -149,9 +149,13 @@ save/restore cycles leave no persistent difference.
   a fresh install always sends the MODE and, with the old redirector in,
   takes WRCHV back from its FRED stub so helper 24 hooks it again with its
   copy (page 49).  Only the "in already" path skips them.
-- Not fixed (helper 24, before this branch too): the character copy sends
-  OSBYTE 135's 0 for a cell it cannot read (graphics over text), which the
-  Pi ignores, so its cursor falls behind the Beeb's on that row.
+- **Copy drift (helper 24, before this branch too), fixed on request:** the
+  character copy sent OSBYTE 135's 0 for a cell it cannot read (graphics
+  over text), which the Pi ignores, so its cursor fell a cell behind the
+  Beeb's each time and the rest of the screen slid left (MEASURED, Master
+  with VFS unplugged, MODE 4 text with a line through column 5: control
+  loses the F column and drifts a cell per row).  Now such a cell is sent
+  as a space (page 24; 1 byte spare after it).
 
 ## Review findings 2, 6, 7: not done (owner, 2026-11-24)
 
