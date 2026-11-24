@@ -186,6 +186,39 @@ master's 6502code.bin (b4ded4c3), same steps.  All MEASURED.
   VP2/VP3/VP4), the VP415's transparent mix, which fcode.c builds on
   purpose; the pointer is in the same plane.
 
+## Third review (2026-11-24, independent, after the V1.42 cut)
+
+Fixed on branch helper2-review-fixes, each MEASURED on a Master (no Tube,
+VFS unplugged) against the V1.42 6502code.bin:
+- **The reset entry's flag was lost.**  &FD03 set `atreset` in page 2, but
+  each page select copies the page in fresh, so after the trip through page
+  50 `sh2_take` always ran the BASIC checks - at a reset, before BASIC
+  exists.  Without a Tube, a program left at OSHWM made it refuse, and the
+  VFS boot had no redirector.  The flag now rides in C across the page
+  switches (page 50 keeps it in bit 7 of `hwm`).  Control: `10 REM` at
+  PAGE=OSHWM, `?&FC88=2:CALL &FD03` refuses; fix: installs (OSHWM &1000).
+- **PAGE = OSHWM+1 lost the program.**  It took the raise path and the
+  parser was copied over the program.  Now PAGE must be at least OSHWM+2.
+  Control: PAGE=&F00 with a program -> "Bad program"; fix: refuses, LIST
+  intact.
+
+Not done, judged low (none touches Domesday's use):
+- A command that itself runs OSCLI overwrites `sr_txt` before the outer
+  command is parsed (PLAUSIBLE; saving it on the stack costs ~6 bytes).
+- An IRQ-time OSBYTE 112-114 or OSWORD &42 between a hook's payload store
+  and its report can replace the outer call's payload (PLAUSIBLE).
+- Page 49's fresh-install MODE takes "shadow" from ACCCON E, so a shadow
+  MODE under *FX112,1 is reported as non-shadow; a later 112/113,0 then
+  resolves differently on the Pi (code path CONFIRMED, impact INFERRED).
+- The mirror and codec work runs in the VDU-drain timer IRQ (a 20 KB
+  screen copy is ~20K per-byte codec calls); not measured.  A row-at-a-time
+  path or the poll loop would suit it better.
+
+Also MEASURED the same day: on a Master, a MODE change after `*FX112,2`
+puts VDU writes back on the main screen (OSWORD 5 read of &3000 after
+`MODE1:*FX112,2:MODE1:PRINT CHR$255` gives FF, 0 without the second MODE),
+and HDMI matches the Beeb in both cases.
+
 ## Second review (2026-11-24): findings 1 and 2 fixed
 
 - **1. Helper 2 run again after something claimed BYTEV** found its page
