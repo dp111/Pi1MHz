@@ -1,6 +1,14 @@
 # F-code chapters
 
-STATUS (2026-11-21): QxxR/N, ?C, ?P, C0/C1 on master a9fcb8d0.  QxxS and
+STATUS (2026-11-24): HARDWARE-TESTED on a Zero W + Master (fcode_log=1,
+replies from /fcodes), each against a control with chapters.txt removed:
+National B `?P` chapter bit set (clear without), `Q02R` A6 (AN without),
+`?F` F10459, `?C` C02 (X without); BGB S1 `Q03R` A6 + `?F` F34798 + `?C`
+C03, `Q00R` A6; BGB S2 `Q06N` A6 then `?C` C06, `Q00R` AN.  `Q00S` on
+National B: no reply at once, play stops at 151 (chapter 01 is 152).  `C1`
+shows "02" on the picture, `C0` removes it.  Not seen on hardware: the
+late A2 (a following F-code replaces it before it can be read), BGB's
+picture offset by eye.  Earlier status (2026-11-21): QxxR/N, ?C, ?P, C0/C1 on master a9fcb8d0.  QxxS and
 the A1/B1 reply change BUILT on branch `fcode-qxxs`, host-tested with
 controls (the FILM-sequence test fails 24/90 checks on master's fcode.c, and
 6 - exactly *AUDIO 1/2/3 - with QxxS but the old A1/B1 reply).  NOT

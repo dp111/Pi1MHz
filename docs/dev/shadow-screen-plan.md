@@ -5,8 +5,10 @@ sections 1-5 where they differ (the push, the chunked records and the
 23,0,254 state command were replaced).  2026-11-24: pseudo addressing
 followed; *SRREAD/*SRWRITE read on the Beeb (shadowsr.asm), so no command
 text goes to the Pi; helper 2 takes two pages at OSHWM, and its own helper
-pages are 48-52.  Not yet: Domesday D1/D2/D4 (owner to drive), MODE 7
-shadow (G5).  The start-up copy stays the character copy
+pages are 48-52.  Domesday on hardware: D1, D2 and the National A
+bookmark (D5's mechanism) PASS, each with a V1.42 control, and S5 passes -
+see "Domesday on hardware" below.  Not yet: D4 (City disc), MODE 7 shadow
+(G5).  The start-up copy stays the character copy
 (owner, 2026-11-24: called from boot nearly always).  Earlier statuses:
 IN PROGRESS (2026-11-23), PLAN ONLY (2026-11-22).
 Every claim about the Master's MOS below is INFERRED unless marked MEASURED.
@@ -135,6 +137,37 @@ table), tools/bbcscreen_golden.py, tools/shadowhooks_golden.py.  Hardware
 with a control.  /framebuffer.bmp shows read noise (isolated pixels of one
 colour, different on each read; V1.42 too): not in memory - ten
 save/restore cycles leave no persistent difference.
+
+## Domesday on hardware (2026-11-24)
+
+Zero W + Master 128 with a Tube, the Pico keyboard (f-keys, cursor keys
+for the pointer, sent ~150 ms apart: Domesday's kernel misses faster taps),
+HDMI captured at 1-4 frames/s.  Control: the held V1.42 kernel with
+master's 6502code.bin (b4ded4c3), same steps.  All MEASURED.
+
+- **D1** National A, f6 Find, RETURN on an empty query: "Query is blank"
+  (OSWORD &42 C0 FFFF3000 +&500 -> pseudo 0, then 40 back).  Branch: the box
+  is on HDMI for one frame, then the Find screen clean.  V1.42: the box stays
+  (9 s+, every frame).
+- **D2** Find badger -> BADGER: GB (COUNTY / KENT, f2: grid map), f4
+  Compare, f3 Link, `FOX: GB`, RETURN (coincident map), f2 Main.  Branch:
+  HDMI shows the badger map again, identical to the capture before the link.
+  V1.42: the badger title and bar over an almost empty map.  (A %-change
+  dataset cannot be linked: "Not an incidence dataset".)
+- **D5's mechanism on National A**: Gallery, f1 Help, f4 Bookmark, f3 Set
+  Mark (OSWORD &42 C0 FFFF3000 +&4AFF -> pseudo &0500), f1 Exit, f6 Find,
+  f1 f4 f5 Go Mark (40, back).  Branch: the full Gallery.  V1.42: the Gallery
+  without its top bar, after Exit and after Go Mark.  Countryside S2's own
+  Bookmark is not reachable from its tables (Domesday session).
+- Help -> Exit (Help draws on the other screen, OSBYTE 113/114) follows on
+  HDMI.
+- **S5** without a Tube (`*CONFIGURE NOTUBE`): PAGE and OSHWM &1000, a MODE
+  129 program runs and shows.
+- Not the shadow work: the MODE 2 map screens look the same on V1.42 (pale
+  overlay over the video, small block capitals, a faint pointer) - pixel for
+  pixel apart from the pointer.  FONT2 itself survives into MODE 2 on HDMI
+  (tested from BASIC), so the map labels are probably Domesday's own narrow
+  lettering (INFERRED); the Beeb's own monitor has not been compared.
 
 ## Second review (2026-11-24): findings 1 and 2 fixed
 
