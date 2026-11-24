@@ -29,6 +29,11 @@ gcc -std=gnu2x -Wall -Wextra -g -fsanitize=address,undefined -fno-sanitize-recov
    "$B/config_keys.c" "$B/lib/textparse.c"
 "$B/t"
 
+echo "== config_load falls back to the .bak =="
+gcc -std=gnu2x -Wall -Wextra -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+   -I"$B" -o "$B/tl" "$HERE/test_cfgload.c" "$B/config.c" "$B/lib/textparse.c"
+"$B/tl"
+
 echo "== completeness: every key read is in the table and the docs =="
 python3 "$HERE/check_keys.py" "$SRC"
 echo "CFGKEYS TESTS PASSED"

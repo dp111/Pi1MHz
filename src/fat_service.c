@@ -214,104 +214,82 @@ static bool fat_off_card(void)
 }
 
 /* ---- config_private=1 ----
-   Pi1MHz.cfg holds the WiFi and other passwords.  With config_private the
-   Beeb cannot open, create, stat, rename, remove or re-attribute
-   /Pi1MHz/Pi1MHz.cfg through this service (the SD explorer, any Beeb
-   program): its name is swapped for one FatFs refuses (FR_INVALID_NAME),
-   and directory reads of /Pi1MHz skip it.  The firmware's own reads
-   (config.c) and the settings helper do not come through here.  A relative
-   name is matched both against the current directory and from the root,
-   and a name that cannot be resolved is hidden: hiding a same-named file on
-   a USB drive or the share is harmless, missing the real one is not. */
+   Pi1MHz.cfg and WiFi.profile hold the WiFi and other passwords.  With
+   config_private the Beeb cannot open, create, stat, rename, remove or
+   re-attribute them, their ".bak"/".new" copies, or an 8.3 alias in
+   /Pi1MHz (config_private_canon_hit) through this service - the SD
+   explorer, any Beeb program: the name is swapped for one FatFs refuses
+   (FR_INVALID_NAME).  Directory reads of /Pi1MHz skip them, /Pi1MHz itself
+   cannot be renamed, and raw sector access to the card is refused (the
+   ROMs built for the Pi1MHz use files).  The firmware's own reads
+   (config.c) and the settings helper do not come through here.
+
+   Every name is resolved as FatFs will (config_path_canon: case, "\\",
+   ".", "..", trailing separators, dots and spaces) - from the root and, if
+   relative, from the current directory.  "N:name" is relative to drive N's
+   own directory, which this service does not track, so such a name whose
+   last part matches is hidden; so is one too long to resolve.  Hiding a
+   same-named file on a USB drive or the share is harmless, missing the
+   real one is not. */
 static const char fat_private_bad[] = "/\x7f";
 static FRESULT fat_getcwd(char *buf, UINT len);
 
-static char fat_fold(char c)
+static bool fat_private_test(const char *canon, bool dir)
 {
-   return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+   return dir ? strcmp(canon, "pi1mhz") == 0 : config_private_canon_hit(canon);
 }
 
-/* One name part as FatFs reads it: trailing dots and spaces dropped (FatFs
-   opens "Pi1MHz.cfg." as Pi1MHz.cfg), folded to lower case. */
-static size_t fat_part_fold(const char *s, size_t n, char *out)
-{
-   while (n > 0u && (s[n - 1u] == '.' || s[n - 1u] == ' '))
-      n--;
-   for (size_t i = 0u; i < n; i++)
-      out[i] = fat_fold(s[i]);
-   return n;
-}
-
-static bool fat_private_canon_is(const char *path, const char *want)
+/* path names a hidden file (dir false) or the folder that holds them (dir
+   true), and config_private is on */
+static bool fat_private_hit(const char *path, bool dir)
 {
    char c[FAT_OPEN_PATH_MAX * 2u];
    char cwd[FAT_OPEN_PATH_MAX];
-   bool rel = !(path[0] == '/' || path[0] == '\\' ||
-                (path[0] != '\0' && path[1] == ':' && (path[2] == '/' || path[2] == '\\')));
+   if (!config_private())
+      return false;
    if (!config_path_canon(NULL, path, c, sizeof c))
       return true;                       /* cannot tell: hidden */
-   if (strcmp(c, want) == 0)
+   const char *leaf = strrchr(c, '/');
+   leaf = leaf != NULL ? leaf + 1 : c;
+   /* the usual case ends here: the last part cannot be one of them */
+   if (dir ? !(strcmp(leaf, "pi1mhz") == 0 || c[0] == '\0')
+           : !(config_private_leaf(leaf) || strchr(leaf, '~') != NULL))
+      return false;
+   bool vol = path[0] != '\0' && path[1] == ':';
+   const char *p = vol ? path + 2 : path;
+   bool rel = !(p[0] == '/' || p[0] == '\\');
+   if (fat_private_test(c, dir))
       return true;                       /* from the root (or absolute) */
    if (!rel)
       return false;
+   if (vol)
+      return true;                       /* drive N's own directory: unknown */
    if (fat_getcwd(cwd, sizeof cwd) != FR_OK || !config_path_canon(cwd, path, c, sizeof c))
       return true;
-   return strcmp(c, want) == 0;
+   return fat_private_test(c, dir);
 }
 
-/* The Beeb name is Pi1MHz.cfg in the Pi's folder, and config_private is on */
 static bool fat_private_name(const char *path)
 {
-   if (!config_private())
-      return false;
-   const char *leaf = path;
-   for (const char *q = path; *q != '\0'; q++)
-      if (*q == '/' || *q == '\\' || *q == ':')
-         leaf = q + 1;
-   char f[16];
-   size_t n = strlen(leaf);
-   if (n > sizeof f)
-      return false;
-   n = fat_part_fold(leaf, n, f);
-   if (n != 10u || memcmp(f, "pi1mhz.cfg", 10u) != 0)
-      return false;                      /* the usual case: nothing more to do */
-   return fat_private_canon_is(path, "pi1mhz/pi1mhz.cfg");
+   return fat_private_hit(path, false);
 }
 
-/* A directory read of dir is to skip Pi1MHz.cfg */
+/* A directory read of dir is to skip the hidden files */
 static bool fat_private_dir(const char *dir)
 {
-   if (!config_private())
-      return false;
-   /* only a name ending in Pi1MHz, ".", ".." or nothing can be it: the
-      current directory is asked for no more than that needs */
-   const char *leaf = dir;
-   for (const char *q = dir; *q != '\0'; q++)
-      if (*q == '/' || *q == '\\' || *q == ':')
-         leaf = q + 1;
-   char f[8];
-   size_t n = strlen(leaf);
-   if (n > sizeof f)
-      return false;
-   n = fat_part_fold(leaf, n, f);
-   if (!(n == 0u || (n == 6u && memcmp(f, "pi1mhz", 6u) == 0) ||
-         strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0))
-      return false;
-   return fat_private_canon_is(dir, "pi1mhz");
+   return fat_private_hit(dir, true);
 }
 
 static bool fat_private_entry(const FILINFO *fi)
 {
-   char f[16];
+   char f[sizeof fi->fname];
    size_t n = strlen(fi->fname);
-   if (n <= sizeof f && fat_part_fold(fi->fname, n, f) == 10u && memcmp(f, "pi1mhz.cfg", 10u) == 0)
-      return true;
-#if FF_USE_LFN
-   n = strlen(fi->altname);
-   return n <= sizeof f && fat_part_fold(fi->altname, n, f) == 10u && memcmp(f, "pi1mhz.cfg", 10u) == 0;
-#else
-   return false;
-#endif
+   if (n >= sizeof f)
+      return false;
+   for (size_t i = 0u; i <= n; i++)
+      f[i] = (fi->fname[i] >= 'A' && fi->fname[i] <= 'Z') ? (char)(fi->fname[i] + ('a' - 'A'))
+                                                          : fi->fname[i];
+   return config_private_leaf(f);
 }
 
 /* The storage-rooted name FatFs opens for a Beeb path (the path itself
@@ -1057,6 +1035,14 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
         uint32_t buf_off = jim_read32(command_pointer+4);
         uint32_t sectors = jim_read32(command_pointer+12);
         BYTE pdrv = fat_raw_drive(Pi1MHz->JIM_ram[command_pointer+1]);
+        if (pdrv == 0u && config_private())
+        {
+            /* the card's sectors hold the hidden files too: config_private
+               leaves raw access to the USB drive only (the ROMs built for
+               the Pi1MHz use files) */
+            Pi1MHz_MemoryWrite(addr, RES_NOTRDY);
+            break;
+        }
         if (pdrv == 0u)
             fat_raw_sector_seen = true;      /* the card's BEEB.MMB is in use */
         // disk_read transfers 'sectors' x 512-byte blocks into the buffer
@@ -1079,6 +1065,11 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
         uint32_t buf_off = jim_read32(command_pointer+4);
         uint32_t sectors = jim_read32(command_pointer+12);
         BYTE pdrv = fat_raw_drive(Pi1MHz->JIM_ram[command_pointer+1]);
+        if (pdrv == 0u && config_private())
+        {
+            Pi1MHz_MemoryWrite(addr, RES_NOTRDY);   /* as the read above */
+            break;
+        }
         if (pdrv == 0u)
             fat_raw_sector_seen = true;
         // disk_write transfers 'sectors' x 512-byte blocks from the buffer
@@ -1427,11 +1418,20 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
                 Pi1MHz_MemoryWrite(addr, FR_OK);
                 break;
             }
+            if (fat_private_dir(from)) {         /* config_private: it holds them */
+                Pi1MHz_MemoryWrite(addr, FR_DENIED);
+                break;
+            }
             FRESULT r = fsr_rename(fat_storage(from, fat_path_a, sizeof fat_path_a),
                                  fat_storage(to, fat_path_b, sizeof fat_path_b));
             if (r == FR_OK)
                 fat_rename_follow(from, to);
             Pi1MHz_MemoryWrite(addr, r);
+            break;
+        }
+        if (!config_beeb_write_protected() &&
+            fat_private_dir((const char *)&Pi1MHz->JIM_ram[name1])) {
+            Pi1MHz_MemoryWrite(addr, FR_DENIED);  /* config_private: it holds them */
             break;
         }
         Pi1MHz_MemoryWrite(addr, config_beeb_write_protected() ? FR_OK :

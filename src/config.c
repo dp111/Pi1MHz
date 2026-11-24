@@ -1,6 +1,7 @@
 /* config.c - Pi1MHz.cfg key/value configuration store. See config.h. */
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <stdint.h>
@@ -135,8 +136,19 @@ void config_load(const char *filename)
    uint8_t *raw = NULL;
    uint32_t n = filesystemReadFile(filename, &raw, 0);
    if (n == 0 || raw == NULL) {
+      /* A save (filesystemWriteFileSafe) renames the file to ".bak" before
+         it renames the new one in: a power cut between the two leaves only
+         the ".bak", which is the settings as they were. */
+      char bak[256];
       free(raw);
-      return;
+      raw = NULL;
+      n = 0;
+      if (snprintf(bak, sizeof bak, "%s.bak", filename) < (int)sizeof bak)
+         n = filesystemReadFile(bak, &raw, 0);
+      if (n == 0 || raw == NULL) {
+         free(raw);
+         return;
+      }
    }
    config_found = true;
 
@@ -245,6 +257,33 @@ bool config_path_canon(const char *base, const char *path, char *out, size_t siz
    return true;
 }
 
+/* The names config_private hides in the Pi's folder: the config, the WiFi
+   profile *JOIN writes (it holds the passphrase), and the copies the safe
+   write keeps for a moment (".new", ".bak").  leaf is folded already. */
+bool config_private_leaf(const char *leaf)
+{
+   static const char *const names[] = { "pi1mhz.cfg", "wifi.profile" };
+   for (size_t i = 0u; i < sizeof names / sizeof names[0]; i++) {
+      size_t n = strlen(names[i]);
+      if (strncmp(leaf, names[i], n) == 0 &&
+          (leaf[n] == '\0' || strcmp(leaf + n, ".bak") == 0 || strcmp(leaf + n, ".new") == 0))
+         return true;
+   }
+   return false;
+}
+
+bool config_private_canon_hit(const char *c)
+{
+   static const char dir[] = "pi1mhz/";
+   if (strncmp(c, dir, sizeof dir - 1u) != 0)
+      return false;
+   const char *leaf = c + sizeof dir - 1u;
+   if (strchr(leaf, '/') != NULL)
+      return false;
+   /* an 8.3 alias (WIFI~1.PRO) names a long one: in this folder, hidden */
+   return config_private_leaf(leaf) || strchr(leaf, '~') != NULL;
+}
+
 bool config_private_path(const char *base, const char *path)
 {
    char c[300];
@@ -252,5 +291,5 @@ bool config_private_path(const char *base, const char *path)
       return false;
    if (!config_path_canon(base, path, c, sizeof c))
       return true;
-   return strcmp(c, "pi1mhz/pi1mhz.cfg") == 0;
+   return config_private_canon_hit(c);
 }

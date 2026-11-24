@@ -345,6 +345,24 @@ static void test_refusals(void)
 }
 
 /* Last: the store only grows, so this cannot be undone. */
+/* config_private running: the editor saves nothing (a visitor must not turn
+   it off, or set a web login they know).  Runs before test_write_protect:
+   the store keeps its first entry for good, and Beeb_write_protect's own
+   refusal comes first in sh_save. */
+static void test_private_editor(void)
+{
+   CHECK(!config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg"));   /* off until set */
+   sim_live_cfg("config_private=1\n");
+   sim_card(CARD);
+   open_editor();
+   go_to("SCSIJUKE");
+   CHECK(press('D') == 0);
+   unsigned writes = sim_card_writes();
+   CHECK(press('S') == 0);
+   SEE("config_private: change on the web");
+   CHECK(sim_card_writes() == writes);
+}
+
 static void test_write_protect(void)
 {
    /* Beeb_write_protect running: nothing written */
@@ -435,11 +453,7 @@ static void test_navigation(void)
    are all caught, and nothing else is */
 static void test_private_path(void)
 {
-   /* the store only grows and its first entry wins (config_get): off
-      while the key is absent, then on for the rest of the run - so this
-      test runs last */
-   CHECK(!config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg"));
-   sim_live_cfg("config_private=1\n");
+   /* config_private=1 since test_private_editor */
    CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg"));
    CHECK(config_private_path(NULL, "/PI1MHZ/PI1MHZ.CFG"));
    CHECK(config_private_path(NULL, "0:/Pi1MHz/Pi1MHz.cfg"));
@@ -456,6 +470,26 @@ static void test_private_path(void)
    CHECK(!config_private_path(NULL, "/Pi1MHz.cfg"));
    CHECK(!config_private_path(NULL, "/Other/Pi1MHz/Pi1MHz.cfg"));
    CHECK(!config_private_path("/BeebVFS0", "Pi1MHz.cfg"));
+   /* review 2026-11-24: spellings FatFs accepts */
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg/"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg\\"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg...................."));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg      "));
+   /* the other files that hold passwords, and copies */
+   CHECK(config_private_path(NULL, "/Pi1MHz/WiFi.profile"));
+   CHECK(config_private_path(NULL, "/pi1mhz/wifi.PROFILE."));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg.bak"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg.new"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/WiFi.profile.bak"));
+   CHECK(config_private_path(NULL, "/Pi1MHz/WIFI~1.PRO"));     /* 8.3 alias */
+   CHECK(config_private_path(NULL, "/Pi1MHz/PI1MHZ~1.BAK"));
+   /* and what must stay visible */
+   CHECK(!config_private_path(NULL, "/Pi1MHz/6502code.bin"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/ROM10-Elite.rom"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/Pi1MHz.cfg.old"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/wifi"));
+   CHECK(!config_private_path(NULL, "/BeebSCSI0/WIFI~1.PRO"));
+   CHECK(!config_private_path(NULL, "/Pi1MHz/wifi/x.profile"));
    char c[8];
    CHECK(!config_path_canon(NULL, "/Pi1MHz/Pi1MHz.cfg", c, sizeof c));   /* too long */
 }
@@ -471,6 +505,7 @@ int main(void)
    test_no_file_crlf();
    test_restart();
    test_navigation();
+   test_private_editor();
    test_write_protect();
    test_private_path();
    if (fails) {

@@ -472,6 +472,72 @@ int main(void)
    bbc_reset();
    wild_tests();
 
+   puts("== config_private=1 (review 2026-11-24) ==");
+   {
+      static char cfg[] = "config_private=1\n";
+      FILINFO fi;
+      (void)f_mkdir("/Pi1MHz");
+      make_file("/Pi1MHz/Pi1MHz.cfg", 300, 9);
+      make_file("/Pi1MHz/WiFi.profile", 100, 8);
+      make_file("/Pi1MHz/ROM10.rom", 16384, 7);
+      (void)f_mkdir("/OTHER");
+      bbc_reset();
+      shared_chdir("/");
+      ok(f_open_cmd(4, "/Pi1MHz/Pi1MHz.cfg", FA_READ) == FR_OK, "before: the Beeb opens Pi1MHz.cfg");
+      f_close_cmd(4);
+      config_parse(cfg, sizeof cfg - 1u);
+      static const char *const hidden[] = {
+         "/Pi1MHz/Pi1MHz.cfg", "/PI1MHZ/PI1MHZ.CFG", "/Pi1MHz/Pi1MHz.cfg/",
+         "/Pi1MHz/Pi1MHz.cfg\\", "/Pi1MHz/Pi1MHz.cfg....................",
+         "/Pi1MHz/Pi1MHz.cfg       ", "/OTHER/../Pi1MHz/Pi1MHz.cfg",
+         "/Pi1MHz/WiFi.profile", "/Pi1MHz/WIFI~1.PRO", "0:/Pi1MHz/Pi1MHz.cfg",
+      };
+      for (size_t i = 0; i < sizeof hidden / sizeof hidden[0]; i++) {
+         char what[96];
+         snprintf(what, sizeof what, "hidden: %s", hidden[i]);
+         uint8_t r = f_open_cmd(4, hidden[i], FA_READ);
+         ok(r != FR_OK, what);
+         if (r == FR_OK) f_close_cmd(4);
+      }
+      ok(f_open_cmd(4, "/Pi1MHz/Pi1MHz.cfg", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK, "hidden: no replacing it");
+      ok(f_stat("/Pi1MHz/Pi1MHz.cfg", &fi) == FR_OK && fi.fsize == 300u, "...and it is untouched");
+      shared_chdir("/Pi1MHz");
+      ok(f_open_cmd(4, "Pi1MHz.cfg", FA_READ) != FR_OK, "hidden: relative, in /Pi1MHz");
+      ok(f_open_cmd(4, "0:Pi1MHz.cfg", FA_READ) != FR_OK, "hidden: \"0:\" relative");
+      ok(f_open_cmd(4, "ROM10.rom", FA_READ) == FR_OK, "visible: ROM10.rom beside it");
+      f_close_cmd(4);
+      shared_chdir("/");
+      ok(rename_cmd(4, "/Pi1MHz", "/X") != FR_OK && f_stat("/Pi1MHz/Pi1MHz.cfg", &fi) == FR_OK,
+         "no renaming /Pi1MHz");
+      ok(rename_cmd(4, "/Pi1MHz/Pi1MHz.cfg", "/Pi1MHz/a.txt") != FR_OK && f_stat("/Pi1MHz/a.txt", &fi) != FR_OK,
+         "no renaming Pi1MHz.cfg itself");
+      (void)f_mkdir("/OTHER");
+      ok(rename_cmd(4, "/OTHER", "/OTHER2") == FR_OK && rename_cmd(4, "/OTHER2", "/OTHER") == FR_OK,
+         "other folders still rename");
+      memset(blk(4), 0, 16);
+      blk(4)[0] = 0; blk(4)[1] = 0;
+      put32(blk(4) + 4, BUF); put32(blk(4) + 8, 0); put32(blk(4) + 12, 1);
+      ok(go(4) == RES_NOTRDY, "no raw sector reads of the card");
+      memset(blk(4), 0, 16);
+      blk(4)[0] = 1; blk(4)[1] = 0;
+      put32(blk(4) + 4, BUF); put32(blk(4) + 8, 0); put32(blk(4) + 12, 1);
+      ok(go(4) == RES_NOTRDY, "no raw sector writes to the card");
+      /* the listing: fopendir + readdir */
+      memset(blk(4), 0, 256); blk(4)[0] = 7; strcpy((char *)blk(4) + 1, "/Pi1MHz");
+      ok(go(4) == FR_OK, "list /Pi1MHz");
+      bool saw_cfg = false, saw_wifi = false, saw_rom = false;
+      for (int k = 0; k < 64; k++) {
+         memset(blk(4), 0, 8); blk(4)[0] = 9;
+         if (go(4) != FR_OK) break;
+         const char *nm = (const char *)blk(4) + 4;
+         if (strcasecmp(nm, "Pi1MHz.cfg") == 0) saw_cfg = true;
+         if (strcasecmp(nm, "WiFi.profile") == 0) saw_wifi = true;
+         if (strcasecmp(nm, "ROM10.rom") == 0) saw_rom = true;
+      }
+      memset(blk(4), 0, 8); blk(4)[0] = 8; go(4);
+      ok(!saw_cfg && !saw_wifi && saw_rom, "the listing skips Pi1MHz.cfg and WiFi.profile, keeps ROM10.rom");
+   }
+
    printf("%d checks, %d failures\n", checks, fails);
    if (fails == 0) puts("FATFILES TESTS PASSED");
    return fails ? 1 : 0;

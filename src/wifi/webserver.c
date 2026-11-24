@@ -1165,8 +1165,9 @@ static ws_range_result_t ws_parse_range(const char *value, uint32_t size,
 
 static bool ws_digest_enabled(void);
 
-/* config_private=1 with no web login set: Pi1MHz.cfg (which holds the
-   passwords) is not served, listed, replaced, copied, moved or removed.
+/* config_private=1 with no web login set: the files config_private hides
+   (Pi1MHz.cfg, WiFi.profile - the passwords) are not served, listed,
+   replaced, copied, moved or removed.
    With a login every route already asks for it.  subtree: the folders that
    hold the file count too - a COPY, MOVE or DELETE of one takes it along.
    p is normalised (ws_normalize_path): one leading '/', no trailing one,
@@ -1175,7 +1176,7 @@ static bool ws_private_path(const char *p, bool subtree)
 {
    if (!config_private() || ws_digest_enabled())
       return false;
-   if (strcasecmp(p, "/Pi1MHz/Pi1MHz.cfg") == 0)
+   if (config_private_path(NULL, p))     /* Pi1MHz.cfg, WiFi.profile, copies, 8.3 aliases */
       return true;
    return subtree && (strcmp(p, "/") == 0 || strcasecmp(p, "/Pi1MHz") == 0);
 }

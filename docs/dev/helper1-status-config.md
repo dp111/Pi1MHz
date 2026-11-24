@@ -226,3 +226,31 @@ Seen, not changed: MODE 7 shows "_" as a dash, so key names read
 "usb-mode", "Beeb-write-protect".  config_private hides Pi1MHz.cfg only - a
 copy of it under another name (the bench card has
 Pi1MHz-before-m5000test.cfg) is still readable from the Beeb.
+
+
+## config_private: review fixes (2026-11-24)
+
+An independent review found bypasses; fixed and host-tested, each against
+master's code as the control (src/tests/fatfiles: 11 of 23 new checks fail
+there; src/tests/settings: 9; src/tests/cfgkeys: the .bak fallback):
+- fat_service.c had its own pre-check of the last name part, cut off at 16
+  characters and blind to a trailing separator: "Pi1MHz.cfg/" and
+  "Pi1MHz.cfg" + many dots or spaces opened the file.  It now resolves every
+  name with config_path_canon first, as FatFs will.
+- WiFi.profile (*JOIN writes the passphrase there) and the safe write's
+  ".bak"/".new" copies are hidden too, and so is any 8.3 alias ("~") in
+  /Pi1MHz - from the Beeb, FujiNet and the web.
+- "N:name" (relative to drive N's own directory, which the service does not
+  track, so with storage=usb/smb it resolved against the wrong folder) is
+  hidden when its last part matches.
+- /Pi1MHz cannot be renamed from the Beeb (it moved the file out of reach).
+- Raw sector access to the card (FAT commands 0/1) is refused: the sectors
+  hold the files whatever their names.  The MMFS ROMs built for the Pi1MHz
+  use files; an older ROM that reads raw sectors does not work then.
+- Helper 1 saves nothing while config_private is on: a visitor could turn
+  it off, or set a web login they know.
+- config_load falls back to Pi1MHz.cfg.bak when Pi1MHz.cfg is missing (a
+  power cut between the safe write's two renames).
+Left as they are (low): the completeness test trusts a few named wrapper
+calls; a value over 159 characters always shows "!"; a misspelt password
+key on the "Other keys" page shows in clear; pages past 32 are dropped.

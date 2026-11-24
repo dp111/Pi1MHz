@@ -749,6 +749,12 @@ static void sh_save(void)
       snprintf(sh.msg, sizeof sh.msg, TT_RED "Beeb_write_protect is on");
       return;
    }
+   if (config_private()) {
+      /* a visitor must not turn it off, or set a web login they know: the
+         settings change over the web (with its login) or on the card */
+      snprintf(sh.msg, sizeof sh.msg, TT_RED "config_private: change on the web");
+      return;
+   }
    /* The file again: changed since the editor read it (the web pages, MTP,
       a read that failed either time), the changes would be made to a copy
       that is no longer the file - refuse, and keep what is there. */
