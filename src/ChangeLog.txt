@@ -340,3 +340,33 @@ Helpers: a ROM loader replaces its own earlier copy in sideways RAM.
 The status page shows the Pi's hostname on every page; the main loop's idle pass is 60% faster.
 config.txt: one os_prefix=debug/ line boots the debug kernel on every Pi.
 TinyUSB and libsmb2 updated from upstream.
+
+v.1.42
+Screen redirector: helper 2 follows the Master's shadow screens on HDMI - shadow MODEs, OSBYTE 112-114, and screens saved and restored with *SRWRITE, *SRREAD and OSWORD &42, pseudo-addressed ones included (as Domesday's message box and map do). It raises PAGE by two pages for its hooks (*SRWRITE/*SRREAD are followed in their full +length form); helper 24 is the redirector without them, PAGE unchanged (and what helper 2 runs on a BBC B or B+).
+Screen redirector: hardware scrolls, CLS and MODE changes keep the hidden screen as the Beeb has it, MODE 3 and 6 included.
+Music 5000: the real unit's output filter is on by default (M5000_Filter=off turns it off), one filter per output (Beeb pin, Pi jack, HDMI) and one for recordings.
+Music 5000: default M5000_Gain is 5, or 3 when the Beeb pin carries L+R; M5000_Gain overrides both.
+Music 5000: stereo on the Pi 3B/3B+/3A+ headphone jack with BeebAudio_Off=1 (3A+ not yet tested).
+Music 5000: a register write reaches the output in 0.34-0.68 ms (was 10-14 ms); the synth keeps playing during disc access, and its interrupt parks while it is silent.
+Audio: the Beeb pin and Pi jack PWM runs at PLLD/7, 4x oversampled and noise-shaped - far less distortion on loud notes.
+Music 5000: BREAK during a recording is safe (the render stops first); recordings take the filtered mix.
+SCSI: a sector's bytes are moved by the FIQ, so no other Pi work between two bytes can hang ADFS (ADFS and VFS tested on a Pi 3B+ and a Zero W).
+Pi 3B+ wired Ethernet: network=auto|wifi|ethernet (auto takes Ethernet when it has a link within 8 s); PUT ~4 MB/s, GET ~12.6 MB/s.
+VP415 F-codes: chapters from a chapters.txt beside video.pvf - QxxR/QxxN/QxxS, ?C, ?P, C0/C1; A1/B1 post no reply.
+Video player: reverse play at forward play's speed (25 pictures/s, was 2.6), and it honours the stop register.
+RAM probe: after X%=23:CALL &FC88 the Pi can stop the BBC and peek, poke and call its memory over HTTP (/bbc, /probe); ramprobe_addr=-1 turns it off.
+Shared memory: POST and GET /bbc/shared exchange data with a BBC program without stopping it; see docs/dev/ramprobe.md.
+Helpers: ROM10*.rom-ROM15*.rom load by wildcard (ROM10-Elite.rom is helper 10); the help screen lists the user ROMs and pages itself, any key for more.
+Helpers: helper 21 loads VFS.rom, only into sideways RAM bank 8, 3, 2, 1 or 0.
+Screen redirector: a character cell drawn over is copied as a space, so the copied screen no longer slides left after it.
+Screen redirector: shows the MOS copy cursor; a kernel.now no longer hangs a Master with the redirector installed.
+TelnetD: SHIFT/CTRL with soft keys, cursor keys and COPY; Windows telnet's pound sign and accents (code page 850); line-mode clients no longer see each line twice.
+TelnetD: the copy cursor as the Beeb shows it; MODE 0-6 codes 160-255 are blank; input past 64 KB no longer jams; &F8 is no longer read as CTRL-BREAK.
+TelnetD fonts: one generator with PR #53's new characters, and every font's cell shape from the Beeb's video timing.
+Status page: Firmware and Config rows, the access point (BSSID) and channel, the network link; WiFi roaming is left on, so a mesh moves to the nearer node.
+Boot: on a Zero 2 W cold boot the poll loop starts at 86 ms, was 607 ms (the USB power-on is posted last).
+Config: numbers are read strictly (no octal, no trailing junk); <name>_addr=off disables a device (it put it at &FC00); off/no/on/yes work for flags.
+FujiNet ROMs built from upstream fn-rom master, which took in our changes.
+FatFs: four R0.16 fixes (rename into its own subtree, f_expand wrap, exFAT mkdir leak, exFAT mount checks).
+TinyUSB updated from upstream; the USB host no longer needs our patch.
+Docs: upgrading, the diagnostic web pages, and the advanced config keys; Pi1MHz.cfg has the telnetd keys, commented out.
