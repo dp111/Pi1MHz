@@ -171,8 +171,9 @@ master's 6502code.bin (b4ded4c3), same steps.  All MEASURED.
   ESCAPE is off and SPACE is not seen, so the instructions were not
   reached).  The Beeb's own monitor was not compared.  Launching from
   Financial 2 (slot 13) asks for "Financial Disc, Side 1" and the disc flip
-  goes 13 -> 14 (empty): the City slots need renumbering (11/12, 15/16; the
-  owner's call, done on T:\Pi1MHz, not yet on this card).
+  goes 13 -> 14 (empty).  Slot numbers here are the old ones; the owner
+  renumbered every side in partner pairs on 2026-11-24 (City Financial 1/2 =
+  9/10, Culture 1/2 = 11/12), so the flip finds the other City disc.
 - **S5** without a Tube (`*CONFIGURE NOTUBE`): PAGE and OSHWM &1000, a MODE
   129 program runs and shows.
 - Not the shadow work, and not a fault: the MODE 2 map screens look the
