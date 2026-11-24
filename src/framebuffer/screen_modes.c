@@ -1388,7 +1388,7 @@ static bool make_shadow(screen_mode_t *screen)
    return true;
 }
 
-bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
+void fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
 {
    if ((draw || display) && !make_shadow(screen))
       draw = display = false;              /* no second screen: the main one */
@@ -1399,7 +1399,6 @@ bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display)
       if (fb_buf[0] != fb_last_resort)
          screen_set_RGB_buffer(SCREEN_PLANE, (uint32_t)fb_buf[fb_disp]);
    }
-   return draw || display;
 }
 
 unsigned char *fb_screen_buffer(screen_mode_t *screen, int which, bool create)

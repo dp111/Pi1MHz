@@ -41,8 +41,8 @@ int main(void)
    rows = rows_of(buf, &widest, &over);
    printf("typical: %u rows, widest %u\n", rows, widest);
    ok(over == 0, "typical: every line fits 40 columns");
-   /* 26 lines; this dirty-tree describe makes the version line exactly 40
-      columns, which costs a row.  A release's shorter one gives 26. */
+   /* This dirty-tree describe makes the version line exactly 40 columns,
+      which costs a row: 28 rows here, one fewer with a shorter describe. */
    ok(rows == 28, "typical: 28 rows with a 40-column version line (printed paged)");
 
    /* Worst case: every substituted value at its widest.  The revision code

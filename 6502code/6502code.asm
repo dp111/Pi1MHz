@@ -1878,21 +1878,14 @@ ORG &FD00
     ENDBLOCK SH_PG_COPY*&100
 }
 
-; Pages 25-29: free for future helpers
-FOR n, 25, 29
+; Pages 25-30: free for future helpers
+FOR n, 25, 30
 {
     ORG &FD00
     PAGERTS
     ENDBLOCK n*&100
 }
 NEXT
-
-{
-    ORG &FD00
-    PAGERTS
-
-    ENDBLOCK &1E00
-}
 
 
 ; ---------------------------------------------------------------------------

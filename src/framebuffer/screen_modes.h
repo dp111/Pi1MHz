@@ -169,11 +169,10 @@ uint32_t fb_get_address(void);
 /* The Master's shadow screen.  fb_shadow_select makes VDU draw into the main
    (false) or shadow (true) screen and the HVS show `display`; the shadow
    buffer is made on demand, for MODEs 0-6 only - false and false, or a mode
-   that cannot, is one buffer as ever.  Returns whether a shadow screen is in
-   use.  fb_get_display_address is the buffer on show; fb_use_display points
+   that cannot, is one buffer as ever.  fb_get_display_address is the buffer on show; fb_use_display points
    the drawing calls at it (the cursor, the pointer: they belong to the CRTC,
    not to VDU) and returns what fb_use_draw puts back. */
-bool fb_shadow_select(screen_mode_t *screen, bool draw, bool display);
+void fb_shadow_select(screen_mode_t *screen, bool draw, bool display);
 uint32_t fb_get_display_address(void);
 unsigned char *fb_use_display(void);
 void fb_use_draw(unsigned char *draw_buf);
