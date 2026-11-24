@@ -369,4 +369,6 @@ Config: numbers are read strictly (no octal, no trailing junk); <name>_addr=off 
 FujiNet ROMs built from upstream fn-rom master, which took in our changes.
 FatFs: four R0.16 fixes (rename into its own subtree, f_expand wrap, exFAT mkdir leak, exFAT mount checks).
 TinyUSB updated from upstream; the USB host no longer needs our patch.
+Diagnostics: /vdulog shows the newest entries once its log is full (it stopped short of them).
+Disc menu (BeebVFS0): searches drives 1-20.
 Docs: upgrading, the diagnostic web pages, and the advanced config keys; Pi1MHz.cfg has the telnetd keys, commented out.
