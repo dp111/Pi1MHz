@@ -9,6 +9,11 @@ Almost everything is configured in one plain-text file on the SD card:
 It is read once when the Pi starts up, so after changing it either
 power-cycle the machine or reboot the Pi from the web interface.
 
+You can also change it from the Beeb: helper 1 shows the Pi's status, and
+pressing `E` there opens an editor for every key below, with each key's
+meaning, default and allowed values on screen. It keeps your comments and
+the order of the file. See [Helpers](helpers-and-roms.md#status-and-settings-helper-1).
+
 Two settings live elsewhere, in `cmdline.txt` in the SD card root,
 because they are needed before the SD card's filing system is fully up -
 see [cmdline.txt settings](#cmdlinetxt-settings) at the end.
@@ -83,6 +88,7 @@ plus `_addr`:
 | `net_addr` | (none) | Network sockets for the Beeb (also needs `net_enable`) |
 | `WiFiSvc_addr` | (none) | The 1MHz-WiFi ROM's service (also needs `wifi_service_enable`) |
 | `fujinet_addr` | (none) | The FujiNet device for fn-rom |
+| `secure_addr` | (none) | The SSH service, only in builds made with it (`-DPI1MHZ_SSH=ON`) |
 | `Teletext_addr` | `0x10` | Acorn Teletext Adapter at `&FC10-&FC13` |
 | `Telnetd_addr` | (none), **off by default** | The telnet daemon (no FRED address): on when `telnetd_port` is set; `Telnetd_addr=-1` turns it off whatever else is set |
 | `Serial_addr` | `0xCC` | The serial redirector (helper 19, and TelnetD) at `&FCB7-&FCFC`: its stub at `&FCCC-&FCFC`, the stub's escape routine at `&FCBF-&FCC9` and the TelnetD ROM's workspace at `&FCB7-&FCBE`. The whole block moves with the base (base-&15 to base+&30). The TelnetD ROM needs it at `0xCC` |

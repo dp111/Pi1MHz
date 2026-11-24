@@ -1,0 +1,157 @@
+# Helper 1: status page and Pi1MHz.cfg editor
+
+STATUS 2026-11-24: PROPOSED, implemented on branch `helper1-status`.  Host
+tested only; not run on a BBC or a Pi.
+
+Helper 1 shows a one-screen summary of the Pi (firmware, network, storage,
+devices) on the Beeb, and from there an editor for `Pi1MHz.cfg`.  The Pi does
+all the work; the 6502 page is a terminal: it sends a key, prints the text the
+Pi sends back, and repeats.
+
+## Data path
+
+One services-port command, range 120-121 (`SERVICE_CMD_SETTINGS_*`,
+`src/services.h`), handled by `src/settings_helper.c`:
+
+    block &FFFF00 (slot &FF, the helpers' slot - the ROM loaders use it too)
+      +0  120 start (show the status page) / 121 a key
+      +1  the key (OSRDCH's code; cursor keys &88-&8B with *FX4,1)
+      +2  text window width - 1     (OSBYTE 160: &30A - &308)
+      +3  text window height - 1    (&309 - &30B)
+    result (command register)
+      0   text ready: print it, read a key, send it
+      1   text ready: print it and leave
+      bit 7 set: busy (the 6502 waits, about 20 s at most, then says so)
+    text at services &DA0000, at most 4 KB, ended by &FF (not 0: VDU 23 and
+      VDU 31 need zeros; the Pi never sends &FF and maps it out of user text)
+
+The FIQ only latches the command (`service_latch_t`, as fat_service does);
+the poll composes the reply in the main loop, where it may read the card
+(the editor reads `Pi1MHz.cfg` when it opens and writes it on Save).
+
+&DA0000 is in the documented program area (8-14 MB) next to the SD
+explorer's buffers, recorded in services.h's fixed regions.  Unlike
+helper 0 it does not use &FFE000, the MMFS sector buffer.
+
+The 6502 page (page 1 of 6502code.bin, ~170 bytes) saves and restores
+*FX4 and *FX229 (cursor keys as codes, ESC as 27) and keeps them in its own
+page, which the helper never leaves while it runs.  An old kernel that
+does not claim command 120 echoes &FF (busy) for ever: the 20 s timeout
+turns that into "No answer from the Pi" rather than a hung Beeb.
+
+## The key table - one source of truth
+
+`src/config_keys.c` holds `config_keys[]`: for every key the firmware
+reads, its section, name, type (flag, number with range, signed number,
+choice list, text, secret text, IPv4, emulator address, presence flag), the
+default shown to the user, and a one-line help.  The editor's screens, its
+value checks and its help line come from this table only; the 6502 code
+knows nothing about keys.
+
+Completeness is enforced by a host test, `src/tests/cfgkeys`:
+
+- `check_keys.py` finds every key the firmware reads: every string literal
+  passed to `config_get`, `config_get_uint`, `config_get_bool`,
+  `config_get_flag`; the literals passed to the two wifi.c wrappers that
+  take key names; `<name>_addr` for each row of the emulator table in
+  `Pi1MHz.c` plus `config_emulator_override("Telnetd")`.
+- A call with a non-literal key that the script does not know about fails
+  the test with its file and line: whoever adds one must either use a
+  literal or teach the script (it has a short, commented list of the
+  indirect reads that exist: the teletext server array and the modem
+  phone book family).
+- Every key read must be in the table, every table key must be read
+  somewhere (no stale entries), and every table key must appear in
+  `docs/user/configuration.md`.
+- `test_config_keys.c` checks the table itself: unique names, a default
+  that passes the key's own check, help that fits the editor's two lines.
+
+So adding a `config_get("new_key")` without a table row fails CI.
+
+Keys read through a family (`modem_phone_1`..`99`) are not table rows;
+the editor lists any key in the file that is not in the table on a last
+"Other keys in your file" page, where it can be changed or removed as text.
+
+## UI
+
+Status (any MODE, B/B+/Master, Tube or not): plain lines cut to the text
+window's width, so a 20-column MODE stays one line per row:
+
+    Pi1MHz V1.42-3-gabcdef 241124 R
+    Pi 3B+ 1400MHz 47.2C up 2h05m
+    Config  Pi1MHz.cfg, 23 keys
+    Network WiFi HomeNet: connected
+    IP      192.168.0.42 (DHCP)
+    ...
+    E settings  R refresh  other keys leave
+
+Editor (MODE 7, like the SD explorer): one page per section of the table
+(longer sections split), 17 keys a page, the selected key's help, default
+and allowed values underneath, a message line and a key line.  The Pi keeps
+a copy of the screen it last sent and sends only rows that changed, so
+moving the cursor costs two or three rows, not a screen.
+
+    Up/Down   move (on to the next/previous page at the ends)
+    Left/Right  previous/next page
+    RETURN    on/off and choice keys: next value; others: type a value
+              (DELETE, CTRL-U clears, RETURN accepts, ESC cancels)
+    D         back to the default (the line is commented out)
+    S         save to Pi1MHz.cfg
+    R         restart the Pi (after a save)
+    ESC       leave (twice if there are unsaved changes)
+
+Marks in the list: `*` changed, not saved yet; `!` saved but not running
+yet (the file's value differs from the one the Pi started with).
+Secrets (passwords) show as `(set)` in the list, and are echoed as `*`
+while typed (a telnet or serial-redirect session mirrors the screen).
+
+## Writing Pi1MHz.cfg
+
+`src/config_edit.c` (pure, host tested) edits the image as text:
+
+- the line tokenizer is `config_line_split()` in config.c, the same one
+  `config_parse` uses, so the editor and the parser can never disagree
+  about which line is a key;
+- set: the first active line for the key (the one `config_get` returns)
+  has only its value replaced; key spelling, separator, the spacing before
+  a trailing `# comment` and the comment, and the line ending are kept;
+- not present: inserted after a commented example of the key
+  (`# key=...`, and its continuation comment lines) if the file has one,
+  else appended; the file's own line ending (CRLF or LF) is used;
+- default (unset): every active line for the key is commented out
+  (`# ` prefixed), so a later duplicate cannot take over;
+- all other lines, comments, blank lines and unknown keys pass through
+  byte for byte;
+- values containing `#`, control characters or leading/trailing spaces are
+  refused (the parser would cut or trim them: there is no quoting).
+
+The result is written with `filesystemWriteFileSafe` (write `.new`, read it
+back, swap through `.bak`).  `Beeb_write_protect` refuses the save, as it
+refuses every other Beeb-initiated write.  Only `/Pi1MHz/Pi1MHz.cfg` is
+ever written; never a disc image or a VFS volume.
+
+`CONFIG_MAX_KEYS` goes from 96 to 160: the table has more keys than 96,
+and a file past the limit silently lost the keys after it.
+
+## What needs a restart
+
+All of it.  `config_load` reads the file once per power-on; nothing re-reads
+it at BREAK.  Applying values live would mean auditing ~110 keys for where
+each is read (boot, BBC reset, on use) and making the store mutable - out of
+scope.  So the editor says so once, marks `!` on every key whose saved value
+is not yet running, and offers R: the Pi answers "leave" first, so the Beeb
+is out of the &FD00 page, then restarts 1 s later through the hard disc's
+existing restart path (`*FX147,203,3`: eject, then reboot).  The user
+presses CTRL-BREAK once the Pi is back.  Without the hard disc emulator R
+says to power-cycle instead.
+
+## Risks
+
+- Keyboard over telnet/serial: the editor needs cursor keys; a terminal
+  that cannot send them can still use the status page.  (INFERRED: the
+  TelnetD ROM maps ANSI arrows to &88-&8B; not checked.)
+- A save over a card that is busy (MMFS streaming) - the Beeb is in the
+  helper, so nothing else of its own is running; MTP/WebDAV writers can
+  race, and the safe write keeps the old file if the read-back fails.
+- MODE 7 for the editor clears the user's screen (as the explorer does).
+- Not tested on hardware: the timing of the busy loop and the restart.

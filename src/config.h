@@ -55,6 +55,26 @@ const char *config_get(const char *key);
  *             0 if there is no "<name>_addr" key (leaving *addr untouched). */
 int config_emulator_override(const char *name, uint8_t *addr);
 
+/* How many keys the store holds; a file with more active lines loses the
+ * ones after this many.  Above the number of keys the firmware reads
+ * (src/config_keys.c), so a file that sets every one of them still fits. */
+#define CONFIG_MAX_KEYS 160
+
+/* One line of a config file, as config_parse reads it: line[0..key_len) is
+ * the key, line[value_start..value_end) the value (trailing comment and
+ * spaces cut off).  Offsets are from the start of the line. */
+typedef struct {
+   size_t key_len;
+   size_t value_start;
+   size_t value_end;
+} config_line_t;
+
+/* Split one line (len bytes, no line ending) by the rules above.  False for
+ * a line that is not a key: blank, a comment, indented, or with no key
+ * before its '='.  The one tokenizer: config_parse and the editor
+ * (config_edit.c) both use it, so they cannot disagree about a line. */
+bool config_line_split(const char *line, size_t len, config_line_t *out);
+
 /* Parse an in-memory config image into the key table. The buffer is
  * modified in place (keys/values are NUL-terminated within it) and must
  * remain live for as long as the store is used; buf[len] must be a valid

@@ -12,7 +12,6 @@
 #include "rpi/rpi.h"               /* LOG_DEBUG          */
 #include "BeebSCSI/filesystem.h"   /* filesystemReadFile */
 
-#define CONFIG_MAX_KEYS 96
 
 typedef struct {
    const char *key;
@@ -26,6 +25,48 @@ static bool           config_loaded;
 static bool           config_found;   /* config_load read the file   */
 
 
+bool config_line_split(const char *line, size_t len, config_line_t *out)
+{
+   if (len == 0u)
+      return false;                             /* blank line            */
+   if (line[0] == '#')
+      return false;                             /* comment line          */
+   if (line[0] == ' ' || line[0] == '\t')
+      return false;                             /* key must be at column 0 */
+
+   /* key: up to whitespace or '=' */
+   size_t p = 0;
+   while (p < len && line[p] != ' ' && line[p] != '\t' && line[p] != '=')
+      p++;
+   size_t kend = p;
+
+   /* optional whitespace then optional '=' then optional whitespace */
+   while (p < len && (line[p] == ' ' || line[p] == '\t'))
+      p++;
+   if (p < len && line[p] == '=') {
+      p++;
+      while (p < len && (line[p] == ' ' || line[p] == '\t'))
+         p++;
+   }
+
+   /* value: rest of line, stopping at a trailing '#' comment */
+   size_t vstart = p;
+   size_t vend = len;
+   for (size_t q = vstart; q < len; q++) {
+      if (line[q] == '#') {
+         vend = q;
+         break;
+      }
+   }
+   while (vend > vstart && (line[vend - 1] == ' ' || line[vend - 1] == '\t'))
+      vend--;
+
+   out->key_len = kend;
+   out->value_start = vstart;
+   out->value_end = vend;
+   return kend > 0u;
+}
+
 void config_parse(char *buf, size_t len)
 {
    size_t i = 0;
@@ -37,46 +78,15 @@ void config_parse(char *buf, size_t len)
       while (i < len && (buf[i] == '\n' || buf[i] == '\r'))
          i++;
 
-      if (le == ls)
-         continue;                              /* blank line            */
-      if (buf[ls] == '#')
-         continue;                              /* comment line          */
-      if (buf[ls] == ' ' || buf[ls] == '\t')
-         continue;                              /* key must be at column 0 */
+      config_line_t l;
+      if (!config_line_split(&buf[ls], le - ls, &l))
+         continue;
+      buf[ls + l.key_len] = '\0';
+      buf[ls + l.value_end] = '\0';
 
-      /* key: up to whitespace or '=' */
-      size_t p = ls;
-      while (p < le && buf[p] != ' ' && buf[p] != '\t' && buf[p] != '=')
-         p++;
-      size_t kend = p;
-
-      /* optional whitespace then optional '=' then optional whitespace */
-      while (p < le && (buf[p] == ' ' || buf[p] == '\t'))
-         p++;
-      if (p < le && buf[p] == '=') {
-         p++;
-         while (p < le && (buf[p] == ' ' || buf[p] == '\t'))
-            p++;
-      }
-
-      /* value: rest of line, stopping at a trailing '#' comment */
-      size_t vstart = p;
-      size_t vend = le;
-      for (size_t q = vstart; q < le; q++) {
-         if (buf[q] == '#') {
-            vend = q;
-            break;
-         }
-      }
-      while (vend > vstart && (buf[vend - 1] == ' ' || buf[vend - 1] == '\t'))
-         vend--;
-
-      buf[kend] = '\0';
-      buf[vend] = '\0';
-
-      if (kend > ls && config_count < CONFIG_MAX_KEYS) {
+      if (config_count < CONFIG_MAX_KEYS) {
          config_entries[config_count].key   = &buf[ls];
-         config_entries[config_count].value = &buf[vstart];
+         config_entries[config_count].value = &buf[ls + l.value_start];
          config_count++;
       }
    }
