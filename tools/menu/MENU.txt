@@ -14,7 +14,7 @@
 105 ND%=0:COLOUR 3
 110 sc%=1
 120 ON ERROR IF PH%=0 sc%=sc%+1:GOTO 140 ELSE DT%(ND%)=1:PROCvname:ND%=ND%+1:sc%=sc%+1:GOTO 140
-140 IF sc%>49 THEN 200
+140 IF sc%>20 THEN 200
 150 PRINTTAB(4,6);"Drive ";STR$(sc%);"  found ";STR$(ND%);"   ";
 170 PH%=0:PROCfc("?T"+STR$(sc%)):IF ?B%<>84 sc%=sc%+1:GOTO 140
 175 PROCb:IF R$="" R$="Disc "+STR$(sc%)
