@@ -119,10 +119,20 @@ static void mirror_unit(void)
    CLI("SRREAD 3000 +10 8000 9");
    CHECK(swr_mirror_stale() == 17, "... and the bank is forgotten (%u)", swr_mirror_stale());
    swr_mirror_reset();
-   CLI("SRWRITE 3000 +10 8000 4");
-   CLI("SRWRITE 1000 +10 0");
-   CLI("SRREAD 3000 +10 8000 4");
-   CHECK(swr_mirror_stale() == 16, "a pseudo-addressed write forgets W-Z (%u)", swr_mirror_stale());
+   /* pseudo addressing: p is kept in bank 4 + p / &4000 at &8000 + p % &4000 */
+   CLI("SRWRITE 3000 +20 3FF0");
+   CLI("SRREAD 3000 +20 3FF0");
+   CHECK(swr_mirror_stale() == 0, "a pseudo write then read, across a bank: none stale (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   {
+      uint8_t blk[10] = { 0xC0, 0x00, 0x30, 0xFF, 0xFF, 0x10, 0x00, 9, 0x00, 0x80 };
+      swr_mirror_osword42(s, blk, 0, false);     /* pseudo &8000, +7 ignored (MEASURED) */
+      CLI("SRREAD 3000 +10 8000");
+      CHECK(swr_mirror_stale() == 0, "OSWORD &42 pseudo, then *SRREAD pseudo: none stale, whatever +7 says (%u)", swr_mirror_stale());
+      CLI("SRREAD 3000 +10 9000");
+      CHECK(swr_mirror_stale() == 16, "... and a pseudo address never written is stale (%u)", swr_mirror_stale());
+   }
+   swr_mirror_reset();
    swr_mirror_reset();
    CLI("SRWRITE 3000 +10 8000 4");
    CLI("SRLOAD FRED 8000 4");

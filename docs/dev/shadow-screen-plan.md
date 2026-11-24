@@ -2,7 +2,7 @@ STATUS (2026-11-24): BUILT on branch shadow-screens (worktree
 ../Pi1MHz-shadow), host-tested against the MOS 3.20 ROM and HW-tested on a
 Master (with and without a Tube) - see "As built" below, which supersedes
 sections 1-5 where they differ (the push, the chunked records and the
-23,0,254 state command were replaced).  Not yet: Domesday D1/D2 (owner to
+23,0,254 state command were replaced).  Pseudo addressing followed (2026-11-24).  Not yet: Domesday D1/D2 (owner to
 drive), MODE 7 shadow (G5).  The start-up copy stays the character copy
 (owner, 2026-11-24: called from boot nearly always).  Earlier statuses:
 IN PROGRESS (2026-11-23), PLAN ONLY (2026-11-22).
@@ -121,44 +121,35 @@ with a control.  /framebuffer.bmp shows read noise (isolated pixels of one
 colour, different on each read; V1.42 too): not in memory - ten
 save/restore cycles leave no persistent difference.
 
-## Open: review findings 2, 6, 7 (proposal, 2026-11-24 - owner to decide)
+## Review findings 2, 6, 7: not done (owner, 2026-11-24)
 
-An independent review of the branch (2026-11-24) found these; the others
-are fixed (e8e76c2e).  All INFERRED, none seen on the bench.
+An independent review (2026-11-24) found these; the others are fixed
+(e8e76c2e).  The owner's call: only what Domesday needs, and no new FRED
+address.  Domesday needs none of them (from its disassembly):
 
-- **2. A report made at interrupt time.**  The hooks write their reports
-  into the VDU stream, so an OSBYTE 113 from a vsync event (the usual
-  double-buffer flip) can put its ten-byte VDU 23s between two bytes of a
-  main-line PLOT: the Pi then misreads both.  And sh_bpay is stored before
-  the MOS call with interrupts on, so a nested OSBYTE 112-114 changes what
-  the outer one reports.
-- **6. Interrupts off for a whole report.**  Each payload byte is a ten-byte
-  VDU 23, so a 120-character command keeps IRQs off for ~4-5 ms - RS423
-  receive at 9600 baud can overrun.  Every command is reported (the page
-  had no room for an *SR filter).
-- **7. A Master power cycle with the Pi left on.**  The mirror's known
-  bytes outlive it, while the Master's sideways RAM does not.
+- **2. A report made at interrupt time** can land inside a main-line VDU
+  command.  Domesday's OSBYTE 113 calls are all main-line (MAPPROC, G448).
+- **6. Interrupts off for a whole report**: ~4-5 ms for a 120-character
+  command.  Domesday's commands are ~25 characters (~1 ms, INFERRED).
+- **7. A Master power cycle with the Pi left on** leaves the mirror's known
+  bytes stale.  Domesday always saves before it restores.
 
-Proposal for 2 and 6 - a report port:
-- Helper 2's reports go to their own FRED address (one to be allocated -
-  owner), raw: one write a byte, not ten.  A report goes out with
-  interrupts off from its first byte to its last, ~10x shorter than now.
-- The Pi's FIQ for that address collects a report in a small ring.  At a
-  command boundary of the VDU stream (vdu_fiq_cmd_remaining == 0, as the
-  copy cursor's report is already put in, edit_cursor_emit) it puts one
-  private VDU 23 into the queue - "a report is ready" - and the drain then
-  takes the report from the ring.  So a report never lands inside a VDU
-  command, and stays in order with the drawing around it.
-- The byte hook sends its report before the MOS call (OSBYTE 112-114 can
-  not fail) inside one SEI, so there is no payload to keep and nothing a
-  nested call can change.  The OSWORD and CLI hooks still report after
-  (an error must not be reported).
-- The hook page shrinks by ~40 bytes (sh_put becomes one STA), which buys
-  back an *SR filter in CLIV.
+## Pseudo addressing (2026-11-24)
 
-Proposal for 7: at each reset helper 2 already runs (the VFS ROM's call),
-so it can read OSBYTE 253 (the last BREAK type) and, after a power-on,
-tell the Pi to forget its mirror.
+Domesday's message box (`*SRWRITE/*SRREAD FFFF3000 +500 0000`, no bank)
+and map copy (OSWORD &42 flags &C0/&40) both use pseudo addressing, which
+the mirror first ignored, so neither came back on HDMI (golden cases
+h6_domesday_box, h7_domesday_map fail on e8e76c2e).  MOS 3.20 (MEASURED,
+Beebium): pseudo p is bank 4 + p DIV &3FF0 at &8010 + p MOD &3FF0 (each
+bank's first 16 bytes are the header *SRDATA writes, and *SRDATA writes
+only those), a copy runs on into the next bank, an unclaimed bank is
+"Illegal parameter", and OSWORD &42 with bit 6 ignores +7.  The mirror
+keeps pseudo p at bank 4 + p DIV &4000, &8000 + p MOD &4000 instead (owner:
+no header): Domesday reads back only what it wrote by the same pseudo
+addresses, so only a program that mixes pseudo and absolute access to one
+bank would see the difference.  HW (Master + Tube, Zero W): the box
+sequence clears on HDMI with the fix and stays without it (control,
+e8e76c2e build); the map sequence comes back.
 
 ## Redesign (2026-11-23, owner: yes): mirror, not push
 

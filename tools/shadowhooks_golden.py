@@ -133,6 +133,54 @@ CASES = {
 60 *FX113,2
 70 REPEAT UNTIL FALSE
 ''',
+ # Domesday's message box (kernel G421/G464, from the disassembly): with
+ # shadow on show, save its first &500 bytes to SWR pseudo-address 0 under
+ # OSBYTE 108,1, draw the box over them, restore them the same way
+ "h6_domesday_box": r'''
+10 VDU 22,129
+20 *SRDATA 4
+30 GCOL0,1:MOVE 0,1023:DRAW 1279,0:PRINT TAB(0,0)"DOMESDAY TOP ROW";TAB(3,1)"SECOND ROW":GCOL0,2:MOVE 0,980:DRAW 1279,1000
+40 *FX108,1
+50 *SRWRITE FFFF3000 +500 0000
+60 *FX108,0
+70 GCOL0,3:FOR Y%=960 TO 1023 STEP 4:MOVE 0,Y%:DRAW 1279,Y%:NEXT:PRINT TAB(2,0)"QUERY IS BLANK"
+80 *FX108,1
+90 *SRREAD FFFF3000 +500 0000
+100 *FX108,0
+110 REPEAT UNTIL FALSE
+''',
+ # Domesday's map save and restore (MAPPROC G727/G728, kernel G461): the
+ # map is copied main -> shadow in chunks through SWR by OSWORD &42 with
+ # pseudo addressing (flags &C0 out, &40 back), OSBYTE 108 paging the
+ # source and destination in; a linked item overdraws main; on return
+ # shadow is shown, copied back to main, and main shown again
+ "h7_domesday_map": r'''
+10 VDU 22,129
+20 *SRDATA 4
+30 *SRDATA 5
+40 *FX112,1
+50 *FX113,1
+60 DIM B% 12
+70 GCOL0,1:FOR I%=0 TO 1279 STEP 64:MOVE I%,0:DRAW 1279-I%,1023:NEXT:PRINT TAB(5,5)"THE MAP";TAB(1,30)"BOTTOM OF MAP"
+80 *FX112,2
+90 PRINT TAB(0,0)"SAVED MAP"
+100 *FX112,1
+110 PROCcopy(0,1)
+120 *FX108,0
+130 CLS:GCOL0,2:MOVE 0,0:DRAW 1279,1023:PRINT "A LINKED PHOTO"
+140 *FX113,2
+150 PROCcopy(1,0)
+160 *FX113,1
+170 *FX108,0
+180 REPEAT UNTIL FALSE
+190 DEF PROCcopy(S%,D%):LOCAL O%,N%
+200 FOR O%=0 TO &4AFF STEP &1000:N%=&1000:IF O%+N%>&4B00 N%=&4B00-O%
+210 A%=108:X%=S%:CALL &FFF4:PROCw(&C0,O%,N%)
+220 A%=108:X%=D%:CALL &FFF4:PROCw(&40,O%,N%)
+230 NEXT:ENDPROC
+240 DEF PROCw(F%,O%,N%):?B%=F%:B%!1=&FFFF3000+O%:B%?5=N% AND 255:B%?6=N% DIV 256:B%?7=0:B%?8=O% AND 255:B%?9=O% DIV 256
+250 A%=&42:X%=B% AND 255:Y%=B% DIV 256:CALL &FFF1:ENDPROC
+''',
 }
 
 def peekw(m, a):

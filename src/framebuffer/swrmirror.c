@@ -102,6 +102,32 @@ static void swr_to_host(screen_mode_t *screen, uint32_t host, bool io, int which
    }
 }
 
+/* Pseudo addressing: the MOS spreads a 64 KB address over banks W-Z.
+   Domesday uses it for both of its screen copies, always writing and reading
+   back the same pseudo addresses, so the mirror only needs a fixed place for
+   each one: bank 4 + p / &4000, at &8000 + p % &4000.  (The MOS's own
+   placement skips each bank's 16-byte *SRDATA header - MEASURED - which
+   matters only to a program that also reads the bank by absolute address.) */
+#define SWR_PSEUDO_BANK0 4u
+#define SWR_PSEUDO_BANKS 4u
+
+static void pseudo_copy(screen_mode_t *screen, uint32_t host, bool io, int which,
+                        bool write, uint32_t p, uint32_t len)
+{
+   while (len > 0u && p < SWR_PSEUDO_BANKS * SWR_BANK_SIZE) {
+      const uint32_t off = p % SWR_BANK_SIZE;
+      const uint32_t bank = SWR_PSEUDO_BANK0 + p / SWR_BANK_SIZE;
+      const uint32_t n = (len < SWR_BANK_SIZE - off) ? len : SWR_BANK_SIZE - off;
+      if (write)
+         host_to_swr(screen, host, io, which, bank, SWR_BASE + off, n);
+      else
+         swr_to_host(screen, host, io, which, bank, SWR_BASE + off, n);
+      host += n;
+      p += n;
+      len -= n;
+   }
+}
+
 /* A copy the Pi cannot follow: the screen it may have read into wants a
    resync, the SWR it may have written is unknown */
 static void lost(void)
@@ -218,20 +244,18 @@ void swr_mirror_cli(screen_mode_t *screen, const uint8_t *text, size_t len, uint
       p++;
    if (!hex(&p, end, &stop) || !hex(&p, end, &sw)) { lost(); return; }
    const uint32_t n = plus ? stop : stop - start;   /* the end is exclusive (MEASURED) */
+   const bool io = host_is_io(start, tube);
+   const int which = (acccon & SWR_ACCCON_X) ? 1 : 0;
    skip_spaces(&p, end);
    if (p < end && upper(*p) >= 'W' && upper(*p) <= 'Z') {
       bank = (uint32_t)(upper(*p) - 'W' + 4);       /* W-Z: banks 4-7 (MEASURED) */
-   } else if (!hex(&p, end, &bank) || bank >= SWR_BANKS) {
-      /* no bank: pseudo addressing over W-Z, which the Pi does not follow */
-      if (cmd == SR_WRITE) {
-         forget_bank(4); forget_bank(5); forget_bank(6); forget_bank(7);
-      } else {
-         stale++;
-      }
+   } else if (!hex(&p, end, &bank)) {
+      pseudo_copy(screen, start, io, which, cmd == SR_WRITE, sw, n);   /* no bank */
+      return;
+   } else if (bank >= SWR_BANKS) {
+      lost();                                       /* not measured: assume the worst */
       return;
    }
-   const bool io = host_is_io(start, tube);
-   const int which = (acccon & SWR_ACCCON_X) ? 1 : 0;
    if (cmd == SR_WRITE)
       host_to_swr(screen, start, io, which, bank, sw, n);
    else
@@ -252,17 +276,16 @@ void swr_mirror_osword42(screen_mode_t *screen, const uint8_t *blk, uint8_t accc
    const uint32_t n = (uint32_t)blk[5] | ((uint32_t)blk[6] << 8);
    const uint32_t bank = blk[7];
    const uint32_t sw = (uint32_t)blk[8] | ((uint32_t)blk[9] << 8);
-   if ((blk[0] & 0x40u) || bank >= SWR_BANKS) {
-      if (write) {
-         forget_bank(4); forget_bank(5); forget_bank(6); forget_bank(7);
-         if (bank < SWR_BANKS) forget_bank(bank);
-      } else {
-         stale++;
-      }
-      return;
-   }
    const bool io = host_is_io(host, tube);
    const int which = (acccon & SWR_ACCCON_X) ? 1 : 0;
+   if (blk[0] & 0x40u) {                    /* pseudo: +7 is ignored (MEASURED) */
+      pseudo_copy(screen, host, io, which, write, sw, n);
+      return;
+   }
+   if (bank >= SWR_BANKS) {
+      lost();                               /* not measured: assume the worst */
+      return;
+   }
    if (write)
       host_to_swr(screen, host, io, which, bank, sw, n);
    else
