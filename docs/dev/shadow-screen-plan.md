@@ -163,11 +163,15 @@ master's 6502code.bin (b4ded4c3), same steps.  All MEASURED.
   HDMI.
 - **S5** without a Tube (`*CONFIGURE NOTUBE`): PAGE and OSHWM &1000, a MODE
   129 program runs and shows.
-- Not the shadow work: the MODE 2 map screens look the same on V1.42 (pale
-  overlay over the video, small block capitals, a faint pointer) - pixel for
-  pixel apart from the pointer.  FONT2 itself survives into MODE 2 on HDMI
-  (tested from BASIC), so the map labels are probably Domesday's own narrow
-  lettering (INFERRED); the Beeb's own monitor has not been compared.
+- Not the shadow work, and not a fault: the MODE 2 map screens look the
+  same on V1.42 (pale overlay over the video, small block capitals, a faint
+  pointer) - pixel for pixel apart from the pointer.  MEASURED: on those
+  screens Domesday prints its labels with bit 7 set ("Analyse" = C1 EE E1
+  EC F9 F3 E5, VDU 5, 32 units back after each), and FONT2 defines all of
+  32-255: OSWORD 10 reads &C8 back as 00 00 50 50 70 50 50 00, a 3-pixel
+  wide H, which is what HDMI draws.  The pale look is VP4 (Domesday sends
+  VP2/VP3/VP4), the VP415's transparent mix, which fcode.c builds on
+  purpose; the pointer is in the same plane.
 
 ## Second review (2026-11-24): findings 1 and 2 fixed
 
