@@ -2882,28 +2882,52 @@ static void fb_emulator_vdu(unsigned int gpio)
       edit_cursor_emit();
 }
 
-/* Oldest first: text runs on one line, each control command starts a new
-   "<ms> " line with its bytes in hex, "!" = consumed while VDU 21 had the
-   drivers disabled.  Returns bytes written. */
+/* One entry as text: a printable character on its own, else a new
+   "<ms> " line with the bytes in hex, "!" = consumed while VDU 21 had the
+   drivers disabled.  out NULL measures it. */
+static size_t vdu_log_entry_text(const vdu_log_t *e, char *out, size_t max)
+{
+   char tmp[64];
+   size_t o;
+   if (e->len == 1u && e->b[0] >= 0x20u && e->b[0] < 0x7Fu && e->executed) {
+      tmp[0] = (char)e->b[0];
+      o = 1u;
+   } else {
+      o = (size_t)snprintf(tmp, sizeof tmp, "\n%lu %s", (unsigned long)e->ms, e->executed ? "" : "!");
+      for (unsigned i = 0; i < e->len && i < sizeof e->b; i++)
+         o += (size_t)snprintf(tmp + o, sizeof tmp - o, "%02X ", e->b[i]);
+   }
+   if (out != NULL && o < max)
+      memcpy(out, tmp, o);
+   return o;
+}
+
+/* Oldest first, newest last.  A full ring is more text than `max` holds, so
+   the oldest entries are the ones left out: the newest are what a look at
+   the log is for.  Returns bytes written. */
 size_t fb_vdu_log_text(char *out, size_t max)
 {
    size_t o = 0u;
    if (vdu_log == NULL)
       return (size_t)snprintf(out, max, "VDU logging is off - set vdu_log=1 in Pi1MHz.cfg and reboot.\n");
-   o += (size_t)snprintf(out, max, "fiq_drops %lu  commands %lu  (newest last)\n",
-                         (unsigned long)vdu_fiq_drops, (unsigned long)vdu_log_count);
    uint32_t n = (vdu_log_count < VDU_LOG_ENTRIES) ? vdu_log_count : VDU_LOG_ENTRIES;
    uint32_t first = (vdu_log_count < VDU_LOG_ENTRIES) ? 0u : vdu_log_count % VDU_LOG_ENTRIES;
-   for (uint32_t k = 0u; k < n && o + 48u < max; k++) {
-      const vdu_log_t *e = &vdu_log[(first + k) % VDU_LOG_ENTRIES];
-      if (e->len == 1u && e->b[0] >= 0x20u && e->b[0] < 0x7Fu && e->executed) {
-         out[o++] = (char)e->b[0];
-         continue;
-      }
-      o += (size_t)snprintf(out + o, max - o, "\n%lu %s", (unsigned long)e->ms, e->executed ? "" : "!");
-      for (unsigned i = 0; i < e->len && o + 4u < max; i++)
-         o += (size_t)snprintf(out + o, max - o, "%02X ", e->b[i]);
+   /* the newest entries that fit, beside the header and the final newline */
+   const size_t budget = (max > 128u) ? max - 128u : 0u;
+   size_t need = 0u;
+   uint32_t skip = n;
+   while (skip > 0u) {
+      size_t len = vdu_log_entry_text(&vdu_log[(first + skip - 1u) % VDU_LOG_ENTRIES], NULL, 0u);
+      if (need + len > budget)
+         break;
+      need += len;
+      skip--;
    }
+   o += (size_t)snprintf(out, max, "fiq_drops %lu  commands %lu  shown %lu  (newest last)\n",
+                         (unsigned long)vdu_fiq_drops, (unsigned long)vdu_log_count,
+                         (unsigned long)(n - skip));
+   for (uint32_t k = skip; k < n; k++)
+      o += vdu_log_entry_text(&vdu_log[(first + k) % VDU_LOG_ENTRIES], out + o, max - o);
    if (o < max - 1u)
       out[o++] = '\n';
    out[o] = '\0';
