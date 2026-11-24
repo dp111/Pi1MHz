@@ -200,3 +200,29 @@ login, can reach.  Helper 1 already never shows a password (lists say
 - Not covered: USB file access (MTP) and taking the card out - both need
   hands on the Pi.  The firmware's own reads (config.c, helper 1) are not
   affected.
+
+
+## On hardware (2026-11-24, Master 128 + Tube, Zero W)
+
+MEASURED with the branch kernel (V1.42-3-gf651566) and its 6502code.bin:
+- `*FX147,136,1` + `*GOIO FD00` in MODE 7: the status page (firmware, Pi
+  45.5C up 3h24m, WiFi connected, IP by DHCP, web URL, -33 dBm, storage,
+  disc sets, devices, services, USB).
+- `E`, cursor to watchdog, RETURN, 10, RETURN, `S`: the card's file gains
+  exactly `watchdog=10`, under its commented example, every comment kept;
+  `D` then `S` comments it out (`# watchdog=10` stays as a leftover line).
+- Beeb_write_protect=1 and config_private=1 set from the editor, `R`
+  restarts the Pi (a full reboot: from the SD card's kernel).
+- Control for the fallback: the release kernel with this 6502code.bin -
+  helper 1 prints "No answer from the Pi" and returns to BASIC, after 30-50 s
+  (more than the ~20 s estimated).
+- Beeb_write_protect=1: `S` answers "Beeb_write_protect is on" and the file
+  is unchanged.
+- config_private=1: the SD explorer's listing of /Pi1MHz has no Pi1MHz.cfg;
+  the web (with the login the card has) still serves it (200).  Control,
+  config_private unset: the explorer lists Pi1MHz.cfg (13302 bytes).
+
+Seen, not changed: MODE 7 shows "_" as a dash, so key names read
+"usb-mode", "Beeb-write-protect".  config_private hides Pi1MHz.cfg only - a
+copy of it under another name (the bench card has
+Pi1MHz-before-m5000test.cfg) is still readable from the Beeb.
