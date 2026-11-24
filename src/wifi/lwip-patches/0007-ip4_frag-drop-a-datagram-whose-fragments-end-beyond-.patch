@@ -1,7 +1,7 @@
-From a08e1d6878618cc175134860cd7349fe5ef43c1d Mon Sep 17 00:00:00 2001
+From 9f1e0ecd550864f44e9a0fd49921b27002895696 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:21:59 +0100
-Subject: [PATCH 8/9] ip4_frag: drop a datagram whose fragments end beyond the
+Subject: [PATCH 7/9] ip4_frag: drop a datagram whose fragments end beyond the
  last fragment
 
 Fragments [0,8) MF, [16,24) MF and then [8,16) with MF==0 are

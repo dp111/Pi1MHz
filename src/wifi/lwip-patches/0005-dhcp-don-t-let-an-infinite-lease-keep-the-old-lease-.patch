@@ -1,4 +1,4 @@
-From e98bf1d96ac079c7d529498fd2508b7fbaafef46 Mon Sep 17 00:00:00 2001
+From e4c9207cc3e483b9fad8a82698fdd5ee9afe4b23 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:22:11 +0100
 Subject: [PATCH 5/9] dhcp: don't let an infinite lease keep the old lease's
@@ -25,7 +25,7 @@ Claude-Session: https://claude.ai/code/session_01WXCX8VH6qZPmvFo4uyP1V5
  2 files changed, 82 insertions(+), 1 deletion(-)
 
 diff --git a/src/core/ipv4/dhcp.c b/src/core/ipv4/dhcp.c
-index 5c401368..79b360fc 100644
+index d9ec90da..20debc6e 100644
 --- a/src/core/ipv4/dhcp.c
 +++ b/src/core/ipv4/dhcp.c
 @@ -1098,6 +1098,9 @@ dhcp_bind(struct netif *netif)

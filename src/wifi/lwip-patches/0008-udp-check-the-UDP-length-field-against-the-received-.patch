@@ -1,7 +1,7 @@
-From f70d58f75188240730f820aa66e2733f2c272a1e Mon Sep 17 00:00:00 2001
+From 724d75f9502d29cb2bf45e30e6ec6099cccdab91 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:23:49 +0100
-Subject: [PATCH 9/9] udp: check the UDP length field against the received data
+Subject: [PATCH 8/9] udp: check the UDP length field against the received data
 
 A UDP datagram whose length field claims more data than was received
 (or less than the UDP header) is delivered as if it were complete, and
@@ -28,7 +28,7 @@ Claude-Session: https://claude.ai/code/session_01WXCX8VH6qZPmvFo4uyP1V5
  2 files changed, 106 insertions(+), 2 deletions(-)
 
 diff --git a/src/core/udp.c b/src/core/udp.c
-index c787ae0a..63def94f 100644
+index 66f28db9..bf3a4c81 100644
 --- a/src/core/udp.c
 +++ b/src/core/udp.c
 @@ -196,7 +196,7 @@ udp_input(struct pbuf *p, struct netif *inp)
@@ -68,7 +68,7 @@ index c787ae0a..63def94f 100644
    /* is broadcast packet ? */
    broadcast = ip_addr_isbroadcast(ip_current_dest_addr(), ip_current_netif());
  
-@@ -430,6 +451,16 @@ udp_input(struct pbuf *p, struct netif *inp)
+@@ -433,6 +454,16 @@ udp_input(struct pbuf *p, struct netif *inp)
  end:
    PERF_STOP("udp_input");
    return;

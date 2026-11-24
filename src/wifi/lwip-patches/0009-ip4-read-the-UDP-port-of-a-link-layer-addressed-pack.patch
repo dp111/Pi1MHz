@@ -1,8 +1,8 @@
-From 8526ab6b2eba13a8816056ade83e2454ff53724e Mon Sep 17 00:00:00 2001
+From f967ee4add660279958804aa1401b5831deead1f Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Fri, 23 Oct 2026 11:02:43 +0100
-Subject: [PATCH] ip4: read the UDP port of a link-layer-addressed packet from
- the packet
+Subject: [PATCH 9/9] ip4: read the UDP port of a link-layer-addressed packet
+ from the packet
 
 ip4_input() lets a UDP packet that is not addressed to any netif through to
 DHCP when its destination port is the DHCP client's

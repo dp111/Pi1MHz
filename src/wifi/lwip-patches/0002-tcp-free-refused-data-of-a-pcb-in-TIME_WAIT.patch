@@ -1,4 +1,4 @@
-From f4037b21f62af54ae932790964bee2bb3ae59f95 Mon Sep 17 00:00:00 2001
+From 0ffd737d59f2d5bf723d34b88c6697d91a0ad8ff Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:26:08 +0100
 Subject: [PATCH 2/9] tcp: free refused data of a pcb in TIME_WAIT
@@ -67,10 +67,10 @@ index ea95ffee..d3b9efec 100644
        LWIP_DEBUGF(TCP_DEBUG, ("tcp_pcb_purge: not all data sent\n"));
      }
 diff --git a/test/unit/tcp/test_tcp.c b/test/unit/tcp/test_tcp.c
-index 90b23d3c..ccd65c35 100644
+index b2dd01ee..0a5d66ba 100644
 --- a/test/unit/tcp/test_tcp.c
 +++ b/test/unit/tcp/test_tcp.c
-@@ -1740,6 +1740,146 @@ START_TEST(test_tcp_persist_split)
+@@ -1854,6 +1854,146 @@ START_TEST(test_tcp_syn_rcvd_ack_seq_window)
  }
  END_TEST
  
@@ -217,12 +217,12 @@ index 90b23d3c..ccd65c35 100644
  /** Create the suite including all tests for this module */
  Suite *
  tcp_suite(void)
-@@ -1767,7 +1907,9 @@ tcp_suite(void)
-     TESTFUNC(test_tcp_rto_timeout_syn_sent_link_down),
+@@ -1882,7 +2022,9 @@ tcp_suite(void)
      TESTFUNC(test_tcp_zwp_timeout),
      TESTFUNC(test_tcp_zwp_timeout_link_down),
--    TESTFUNC(test_tcp_persist_split)
-+    TESTFUNC(test_tcp_persist_split),
+     TESTFUNC(test_tcp_persist_split),
+-    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window)
++    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
 +    TESTFUNC(test_tcp_refused_data_freed_on_abort),
 +    TESTFUNC(test_tcp_refused_data_freed_in_time_wait)
    };

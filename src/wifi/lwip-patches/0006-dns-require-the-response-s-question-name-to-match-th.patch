@@ -1,7 +1,7 @@
-From 0706c0484425d657423da44f63e1f7dff92d6ca0 Mon Sep 17 00:00:00 2001
+From 51f1c9cbbf367f2fe139f5464e1f62498e844c29 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:24:07 +0100
-Subject: [PATCH 7/9] dns: require the response's question name to match the
+Subject: [PATCH 6/9] dns: require the response's question name to match the
  query exactly
 
 dns_recv() accepts a response whose question name is only a prefix of

@@ -1,4 +1,4 @@
-From 1c519e3e68cb2a0b49a510af08a6c13a6d8f2ccf Mon Sep 17 00:00:00 2001
+From 08769f919bd2b4e2c5f684c1d1ef81a3b2b629c7 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:28:26 +0100
 Subject: [PATCH 4/9] tcp: don't use a pcb freed by the recv callback for
@@ -106,10 +106,10 @@ index d3b9efec..97bda30a 100644
        /* did refused_data include a FIN? */
        if ((refused_flags & PBUF_FLAG_TCP_FIN)
 diff --git a/test/unit/tcp/test_tcp.c b/test/unit/tcp/test_tcp.c
-index 8f03e3f2..1115c9d0 100644
+index ff08ba28..5563157e 100644
 --- a/test/unit/tcp/test_tcp.c
 +++ b/test/unit/tcp/test_tcp.c
-@@ -1919,6 +1919,41 @@ START_TEST(test_tcp_close_in_refused_data_recv)
+@@ -2033,6 +2033,41 @@ START_TEST(test_tcp_close_in_refused_data_recv)
  }
  END_TEST
  
@@ -151,8 +151,8 @@ index 8f03e3f2..1115c9d0 100644
  /** Create the suite including all tests for this module */
  Suite *
  tcp_suite(void)
-@@ -1949,7 +1984,8 @@ tcp_suite(void)
-     TESTFUNC(test_tcp_persist_split),
+@@ -2064,7 +2099,8 @@ tcp_suite(void)
+     TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
      TESTFUNC(test_tcp_refused_data_freed_on_abort),
      TESTFUNC(test_tcp_refused_data_freed_in_time_wait),
 -    TESTFUNC(test_tcp_close_in_refused_data_recv)

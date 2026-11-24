@@ -1,4 +1,4 @@
-From 2b15e1cc347e2415a045c1f87d0c4e211b32d497 Mon Sep 17 00:00:00 2001
+From 243e411882aef7b0aee4ee2ff158fb44a7b579f6 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:27:08 +0100
 Subject: [PATCH 3/9] tcp: set tcp_input_pcb before re-delivering refused data
@@ -36,7 +36,7 @@ Claude-Session: https://claude.ai/code/session_01WXCX8VH6qZPmvFo4uyP1V5
  2 files changed, 58 insertions(+), 6 deletions(-)
 
 diff --git a/src/core/tcp_in.c b/src/core/tcp_in.c
-index f23fc94c..63a7dc3b 100644
+index 444e65dc..68bfea5d 100644
 --- a/src/core/tcp_in.c
 +++ b/src/core/tcp_in.c
 @@ -418,12 +418,25 @@ tcp_input(struct pbuf *p, struct netif *inp)
@@ -78,10 +78,10 @@ index f23fc94c..63a7dc3b 100644
      /* A return value of ERR_ABRT means that tcp_abort() was called
         and that the pcb has been freed. If so, we don't do anything. */
 diff --git a/test/unit/tcp/test_tcp.c b/test/unit/tcp/test_tcp.c
-index ccd65c35..8f03e3f2 100644
+index 0a5d66ba..ff08ba28 100644
 --- a/test/unit/tcp/test_tcp.c
 +++ b/test/unit/tcp/test_tcp.c
-@@ -1880,6 +1880,45 @@ START_TEST(test_tcp_refused_data_freed_in_time_wait)
+@@ -1994,6 +1994,45 @@ START_TEST(test_tcp_refused_data_freed_in_time_wait)
  }
  END_TEST
  
@@ -127,9 +127,9 @@ index ccd65c35..8f03e3f2 100644
  /** Create the suite including all tests for this module */
  Suite *
  tcp_suite(void)
-@@ -1909,7 +1948,8 @@ tcp_suite(void)
-     TESTFUNC(test_tcp_zwp_timeout_link_down),
+@@ -2024,7 +2063,8 @@ tcp_suite(void)
      TESTFUNC(test_tcp_persist_split),
+     TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
      TESTFUNC(test_tcp_refused_data_freed_on_abort),
 -    TESTFUNC(test_tcp_refused_data_freed_in_time_wait)
 +    TESTFUNC(test_tcp_refused_data_freed_in_time_wait),
