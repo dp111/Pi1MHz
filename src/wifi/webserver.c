@@ -3351,6 +3351,13 @@ static void status_storage(ws_strbuf_t *b, const status_ctx_t *ctx)
 
    table_row(b, "Beeb storage", filesystemStorageOnUsb() ? "USB drive"
                                : filesystemStorageOnSmb() ? "SMB share" : "SD card");
+   const char *folder = filesystemStorageFolderState();
+   if (folder != NULL) {
+      const char *cfg = config_get("beeb_folder");
+      snprintf(tmp, sizeof tmp, "%.64s: %s", filesystemStorageFolder()[1] != '\x7f'
+               ? filesystemStorageFolder() : (cfg != NULL ? cfg : ""), folder);
+      table_row(b, "Beeb folder", tmp);
+   }
    if (smb_client_configured()) {
       smb_client_status(tmp, sizeof tmp);
       table_row(b, "SMB share", tmp);

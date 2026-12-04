@@ -56,7 +56,7 @@ static const char *vp_fail = "-";
 /* The video for the current VFS jukebox directory, same convention as
    the scsi0.dat LUN images: /BeebVFS<n>/video.pvf - and only there. */
 #define PVF_FILENAME VFS_VIDEO_FILENAME
-static char pvf_path[40];
+static char pvf_path[40 + FILESYSTEM_FOLDER_MAX];
 
 /* Where the GPU buffer handles are parked so the NEXT kernel can hand them
  * back over a kernel.now chain-boot - see the detailed rationale in git

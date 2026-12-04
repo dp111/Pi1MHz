@@ -44,10 +44,14 @@ static bool live(fn_handle h)
 
 /* The path on the Beeb's storage: the card, the USB drive or the share
    (filesystemStoragePath puts "1:" or "2:" in front).  Paths are kept and
-   compared without it; only the file calls see it. */
+   compared without it; only the file calls see it.  One too long to go
+   under a beeb_folder fails (a name FatFs and the share refuse) rather
+   than reach outside it. */
 static const char *on_storage(const char *path, char *buf, size_t size)
 {
-   return filesystemStoragePath(path, buf, size) ? buf : path;
+   if (filesystemStoragePath(path, buf, size))
+      return buf;
+   return filesystemStorageFolder()[0] != '\0' ? "/\x7f" : path;
 }
 
 /* May the Beeb change this path on the card? */
@@ -69,7 +73,7 @@ fn_handle fn_sd_open(const char *path, fn_open_mode mode)
       if (!s_open[i]) {
          s_discard[i] = discard;
          s_stand_in[i] = false;
-         char p[FN_STORE_MAX_PATH + 2];
+         char p[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
          if (fsr_open(&s_fil[i], on_storage(path, p, sizeof p), discard ? FA_READ : fa) != FR_OK) {
             if (!discard || mode == FN_OPEN_UPDATE)
                return FN_NO_HANDLE;
@@ -148,7 +152,7 @@ bool fn_sd_is_dir(const char *path)
       return false;
    if (path[1] == '\0')
       return true;                      /* f_stat cannot stat the root */
-   char p[FN_STORE_MAX_PATH + 2];
+   char p[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
    return fsr_stat(on_storage(path, p, sizeof p), &info) == FR_OK && (info.fattrib & AM_DIR);
 }
 
@@ -163,7 +167,7 @@ bool fn_sd_mkdirs(const char *path)
       if (*s == '/' || *s == '\0') {
          char c = *s;
          *s = '\0';
-         char q[FN_STORE_MAX_PATH + 2];
+         char q[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
          FRESULT r = fsr_mkdir(on_storage(p, q, sizeof q));
          if (r != FR_OK && r != FR_EXIST)
             return false;
@@ -180,7 +184,7 @@ bool fn_sd_delete(const char *path)
       return false;
    if (path[0] == '/' && protected_path(path))
       return true;                          /* protected: reported, not deleted */
-   char p[FN_STORE_MAX_PATH + 2];
+   char p[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
    return path[0] == '/' && fsr_unlink(on_storage(path, p, sizeof p)) == FR_OK;
 }
 
@@ -244,7 +248,7 @@ bool fn_sd_dir_entry(const char *path, uint32_t index, fn_dirent *out)
       return false;
    if (!s_walk_open || index != s_walk_next || strcmp(path, s_walk_path) != 0) {
       walk_close();
-      char p[FN_STORE_MAX_PATH + 2];
+      char p[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
       if (fsr_opendir(&s_walk_dir, on_storage(path, p, sizeof p)) != FR_OK)
          return false;
       s_walk_open = true;
@@ -257,7 +261,7 @@ bool fn_sd_dir_entry(const char *path, uint32_t index, fn_dirent *out)
    if (!walk_read(&info))
       return false;
    if (config_private()) {               /* config_private: Pi1MHz.cfg is not listed */
-      char full[FN_STORE_MAX_PATH + 2];
+      char full[FN_STORE_MAX_PATH + 2 + FILESYSTEM_FOLDER_MAX];
       if (snprintf(full, sizeof full, "%s/%s", path, info.fname) < (int)sizeof full &&
           config_private_path(NULL, full)) {
          out->name[0] = '\0';

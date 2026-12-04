@@ -546,8 +546,10 @@ static uint32_t rec_flush_pos;
 static uint32_t rec_flush_end;
 static uint32_t rec_flush_name;     /* next Musics%03d to try - kept across recordings */
 static uint32_t rec_flush_probes;   /* names tried for this flush */
-static char     rec_flush_path[24]; /* "Musics%03d.wav" being written, relative, with the
-                                       storage's volume ("1:" the drive, "2:" the share) */
+static char     rec_flush_path[24 + FILESYSTEM_FOLDER_MAX];
+                                    /* "Musics%03d.wav" being written, relative, with the
+                                       storage's volume ("1:" the drive, "2:" the share)
+                                       and the beeb_folder ("/Games/Musics000.wav") */
 static uint32_t rec_flush_inits;    /* Pi1MHz_break.inits when this emulator last initialised */
 #define M5000_REC_FLUSH_SLICE  (64u * 1024u)   /* ~4 ms of card time per poll pass */
 #define M5000_REC_FLUSH_PROBES 8u              /* Musics%03d.wav names tried per pass */
@@ -599,9 +601,11 @@ static void music5000_rec_flush(void)
          if (rec_flush_name >= 1000u)
             rec_flush_name = 0;
          sprintf(name, "Musics%.3lu.wav", (unsigned long)rec_flush_name++);
-         (void)filesystemStoragePath(name, fn, sizeof fn);   /* the card, the drive or the share */
          rec_flush_probes++;
-         FRESULT result = fsr_open(&music5000_rec_fp, fn, FA_CREATE_NEW | FA_WRITE);
+         fn[0] = '\0';
+         /* the card, the drive or the share, in the beeb_folder */
+         FRESULT result = filesystemStoragePath(name, fn, sizeof fn)
+                        ? fsr_open(&music5000_rec_fp, fn, FA_CREATE_NEW | FA_WRITE) : FR_INVALID_NAME;
          LOG_DEBUG("Music5000 Filename : %s\n", fn);
          if (result == FR_OK) {
             strcpy(rec_flush_path, fn);        /* what beeb_path_busy() must refuse */
@@ -698,7 +702,8 @@ bool M5000_recording_path_busy(const char *host_path)
 
    /* Same shape as fat_service_file_in_use(): the path is compared
       root-relative and case-insensitively, a directory that holds the file
-      is busy too, and the file lives in the root - so the root itself is. */
+      is busy too, and the file lives in the root (or the beeb_folder) - so
+      the root itself is. */
    const char *q = host_path;
    while (*q == '/')
       q++;
@@ -707,7 +712,12 @@ bool M5000_recording_path_busy(const char *host_path)
       qlen--;
    if (qlen == 0u)
       return true;                           /* the root holds the file */
-   return strlen(rec_flush_path) == qlen && strncasecmp(q, rec_flush_path, qlen) == 0;
+   const char *p = rec_flush_path;
+   while (*p == '/')
+      p++;
+   size_t plen = strlen(p);
+   return qlen <= plen && strncasecmp(q, p, qlen) == 0 &&
+          (p[qlen] == '\0' || p[qlen] == '/');   /* it, or the folder holding it */
 }
 
 static void store_samples(int sl, int sr)

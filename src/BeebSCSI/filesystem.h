@@ -80,9 +80,10 @@ bool filesystemMounted(void);
    filesystem_storage.c (the rule for a path): "" (the SD card), "1:" (the
    USB drive, storage=usb) or "2:" (the network share, storage=smb).
    Decided at the first use after a BBC reset; main loop only.
-   filesystemStoragePath puts it in front of a path (one naming its own
-   volume, or in the Pi's own /Pi1MHz folder, is left alone); false if it
-   does not fit. */
+   filesystemStoragePath puts it, and the beeb_folder below, in front of a
+   path (one naming its own volume, or in the Pi's own /Pi1MHz folder, is
+   left alone; with a folder, a relative one is taken from it); false if it does
+   not fit. */
 const char *filesystemStorageRoot(void);
 bool filesystemStoragePath(const char *path, char *buf, size_t size);
 /* The storage is decided on the drive / on the share.  Never wait. */
@@ -106,6 +107,24 @@ bool filesystemPathOnCard(const char *path);
 bool filesystemPiFolder(const char *path);
 /* The path names its own FatFs volume ("0:...", "1:...", "2:..."). */
 bool filesystemNamesVolume(const char *path);
+
+/* beeb_folder (Pi1MHz.cfg): the folder on the storage that the Beeb sees as
+   its root - "" (none, the volume's root) or "/Games", normalised.  Read at
+   each BBC reset with the storage; filesystemStoragePath and the LUN, VFS
+   and FAT-transfer names put it after the volume.  The Pi's own /Pi1MHz
+   folder and a path naming its own volume stay where they are.  A folder
+   that is not there is not made: the Beeb's files fail until it is. */
+#define FILESYSTEM_FOLDER_MAX 64u               /* with its NUL */
+const char *filesystemStorageFolder(void);
+/* Changes when a reset reads a different folder: a file kept open across
+   a reset by its Beeb path (fat_service) is not reopened in another. */
+uint8_t filesystemStorageFolderGen(void);
+/* The /status row's words for it: NULL with no folder set. */
+const char *filesystemStorageFolderState(void);
+/* A card path as the Beeb names it under the folder: "/" for the folder,
+   or any folder above it, which hold all the Beeb's files; false for a
+   path outside it.  With no folder, the path itself. */
+bool filesystemHostToBeeb(const char *host, char *buf, size_t size);
 
 bool filesystemMount(void);
 bool filesystemDismount(void);

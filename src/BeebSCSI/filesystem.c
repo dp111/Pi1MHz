@@ -466,8 +466,101 @@ static enum { CHOICE_CONFIG, CHOICE_SD, CHOICE_USB, CHOICE_SMB } fsStorageChoice
 static bool     fsRootBooted;          /* the first reset has set the wait */
 static uint64_t fsRootWaitUntil;     /* 64-bit: never wraps back into the window */
 
+/* beeb_folder: read with the storage at each reset.  A name FatFs and the
+   share would both refuse stands in for a bad setting, so the Beeb's files
+   fail rather than land in the volume's root. */
+static char fsFolder[FILESYSTEM_FOLDER_MAX];
+static enum { FOLDER_NONE, FOLDER_UNCHECKED, FOLDER_OK, FOLDER_MISSING, FOLDER_BAD } fsFolderState;
+static uint8_t fsFolderGen;
+static const char fsFolderBad[] = "/\x7f";
+
+/* "Games", "\Games\Sub\", "//Games/" -> "/Games", "/Games/Sub"; "" or "/"
+   -> "".  False for ".", "..", "...", a drive ("1:"), or too long. */
+static bool filesystemFolderNormalise(const char *in, char *out, size_t size)
+{
+   size_t len = 0;
+   while (*in != '\0') {
+      while (*in == '/' || *in == '\\')
+         in++;
+      if (*in == '\0')
+         break;
+      const char *e = in;
+      while (*e != '\0' && *e != '/' && *e != '\\')
+         e++;
+      size_t cl = (size_t)(e - in);
+      /* dots and spaces only: "." or "..", as FatFs (which drops trailing
+         dots and spaces) and filesystemStoragePath's guard both take it */
+      bool dots = true;
+      for (size_t i = 0; i < cl; i++)
+         if (in[i] != '.' && in[i] != ' ')
+            dots = false;
+      if (dots || memchr(in, ':', cl) != NULL || len + 1u + cl + 1u > size)
+         return false;
+      out[len++] = '/';
+      memcpy(&out[len], in, cl);
+      len += cl;
+      in = e;
+   }
+   out[len] = '\0';
+   return true;
+}
+
+static void filesystemFolderReset(void)
+{
+   char f[FILESYSTEM_FOLDER_MAX];
+   const char *cfg = config_get("beeb_folder");
+   bool ok = filesystemFolderNormalise(cfg != NULL ? cfg : "", f, sizeof f);
+   if (!ok)
+      strcpy(f, fsFolderBad);
+   if (strcmp(f, fsFolder) != 0)
+      fsFolderGen++;
+   strcpy(fsFolder, f);
+   fsFolderState = !ok ? FOLDER_BAD : f[0] == '\0' ? FOLDER_NONE : FOLDER_UNCHECKED;
+}
+
+/* Once the storage is decided: is the folder there?  For the row on
+   /status only - a missing one fails each use by itself, and nothing makes
+   it.  The share is asked only where its logon could be waited for. */
+static void filesystemFolderCheck(void)
+{
+   if (fsFolderState != FOLDER_UNCHECKED || fsRoot == ROOT_UNDECIDED || fsRoot == ROOT_UNDECIDED_SMB ||
+       (fsRoot == ROOT_SMB && !fsr_net_can_wait()))
+      return;
+   char path[FILESYSTEM_FOLDER_MAX + 2];
+   FILINFO fi;
+   snprintf(path, sizeof path, "%s%s", fsRoot == ROOT_USB ? "1:" : fsRoot == ROOT_SMB ? "2:" : "", fsFolder);
+   FRESULT r = fsr_stat(path, &fi);
+   if (r == FR_OK)
+      fsFolderState = (fi.fattrib & AM_DIR) ? FOLDER_OK : FOLDER_MISSING;
+   else if (r == FR_NO_FILE || r == FR_NO_PATH)
+      fsFolderState = FOLDER_MISSING;
+   /* else (no card yet, the link down): asked again at the next use */
+}
+
+const char *filesystemStorageFolder(void)
+{
+   return fsFolder;
+}
+
+uint8_t filesystemStorageFolderGen(void)
+{
+   return fsFolderGen;
+}
+
+const char *filesystemStorageFolderState(void)
+{
+   switch (fsFolderState) {
+   case FOLDER_OK:        return "there";
+   case FOLDER_MISSING:   return "NOT THERE: the Beeb's files fail until it is made";
+   case FOLDER_BAD:       return "NOT A FOLDER NAME: the Beeb's files fail until it is fixed";
+   case FOLDER_UNCHECKED: return "not looked at yet";
+   default:               return NULL;
+   }
+}
+
 static void filesystemStorageReset(void)
 {
+   filesystemFolderReset();
    if (!fsRootBooted) {
       fsRootBooted = true;
       fsRootWaitUntil = RPI_GetSystemTime64() + STORAGE_POWER_ON_WAIT_US;
@@ -520,6 +613,8 @@ const char *filesystemStorageRoot(void)
       leave the Beeb on the card for the whole session. */
    if (fsRoot == ROOT_UNDECIDED_SMB && fsr_net_can_wait())
       fsRoot = fsr_net_connect() ? ROOT_SMB : ROOT_SD;
+   if (fsFolderState == FOLDER_UNCHECKED)
+      filesystemFolderCheck();
    return fsRoot == ROOT_USB ? "1:"
         : (fsRoot == ROOT_SMB || fsRoot == ROOT_UNDECIDED_SMB) ? "2:" : "";
 }
@@ -699,22 +794,23 @@ static uint16_t hostRevokeMask;  // bit n set = the Beeb took LUN n back; abort 
 // directory choice cannot be forgotten at a call site.  A look into a VFS
 // side by its directory number (not a LUN) goes through filesystemVFSFilePath.
 // root is the volume prefix: filesystemStorageRoot() for the Beeb's own
-// access, "" for the host-side names (WebDAV and MTP see the SD card).
+// access, "" for the host-side names (WebDAV and MTP see the SD card); the
+// beeb_folder goes after it either way.
 static void fsLunDirPathOn(const char *root, uint8_t lunNumber, char *buf, size_t size)
 {
    if (lunNumber < 8)
-      snprintf(buf, size, "%s/BeebSCSI%d", root, filesystemState.lunDirectory);
+      snprintf(buf, size, "%s%s/BeebSCSI%d", root, fsFolder, filesystemState.lunDirectory);
    else
-      snprintf(buf, size, "%s/BeebVFS%d", root, filesystemState.lunDirectoryVFS);
+      snprintf(buf, size, "%s%s/BeebVFS%d", root, fsFolder, filesystemState.lunDirectoryVFS);
 }
 
 static void fsLunFilePathOn(const char *root, uint8_t lunNumber, const char *ext,
                             char *buf, size_t size)
 {
    if (lunNumber < 8)
-      snprintf(buf, size, "%s/BeebSCSI%d/scsi%d.%s", root, filesystemState.lunDirectory, lunNumber, ext);
+      snprintf(buf, size, "%s%s/BeebSCSI%d/scsi%d.%s", root, fsFolder, filesystemState.lunDirectory, lunNumber, ext);
    else
-      snprintf(buf, size, "%s/BeebVFS%d/scsi%d.%s", root, filesystemState.lunDirectoryVFS, lunNumber & 7, ext);
+      snprintf(buf, size, "%s%s/BeebVFS%d/scsi%d.%s", root, fsFolder, filesystemState.lunDirectoryVFS, lunNumber & 7, ext);
 }
 
 static void fsLunFilePath(uint8_t lunNumber, const char *ext, char *buf, size_t size)
@@ -726,14 +822,15 @@ static void fsLunFilePath(uint8_t lunNumber, const char *ext, char *buf, size_t 
 // disc menu and the video player look into a side without mounting it.
 void filesystemVFSFilePath(uint8_t dir, const char *name, char *buf, size_t size)
 {
-   snprintf(buf, size, "%s/BeebVFS%u/%s", filesystemStorageRoot(), dir, name);
+   const char *root = filesystemStorageRoot();
+   snprintf(buf, size, "%s%s/BeebVFS%u/%s", root, fsFolder, dir, name);
 }
 
 static void fsHostLunNames(uint8_t lunNumber, char *dir, size_t dirSize,
                            char *stem, size_t stemSize)
 {
    fsLunDirPathOn("", lunNumber, dir, dirSize);
-   fsLunFilePathOn("", lunNumber, "", stem, stemSize);    // "/BeebSCSI<n>/scsi<lun>."
+   fsLunFilePathOn("", lunNumber, "", stem, stemSize);    // "<folder>/BeebSCSI<n>/scsi<lun>."
 }
 
 // True if `path` is a file of a started (or host-locked) LUN, or a directory
@@ -753,8 +850,8 @@ bool filesystemHostPathBusy(const char *path)
       if (!filesystemState.fsLunStatus[lunNumber] && !filesystemLunHostLocked(lunNumber))
          continue;
 
-      char dir[24];
-      char stem[40];
+      char dir[24 + FILESYSTEM_FOLDER_MAX];
+      char stem[40 + FILESYSTEM_FOLDER_MAX];
       fsHostLunNames(lunNumber, dir, sizeof(dir), stem, sizeof(stem));
 
       // path names one of this LUN's own files
@@ -779,8 +876,8 @@ int8_t filesystemLunFromHostPath(const char *path)
    if (filesystemStorageOffCard()) return -1;       // the LUNs' files are on the drive or share
 
    for (uint8_t lunNumber = 0; lunNumber < MAX_LUNS; lunNumber++) {
-      char dir[24];
-      char stem[40];
+      char dir[24 + FILESYSTEM_FOLDER_MAX];
+      char stem[40 + FILESYSTEM_FOLDER_MAX];
       fsHostLunNames(lunNumber, dir, sizeof(dir), stem, sizeof(stem));
       if (strncasecmp(path, stem, strlen(stem)) == 0) return (int8_t)lunNumber;
    }
@@ -2784,7 +2881,7 @@ bool filesystemGetFatFileInfo(uint32_t fileNumber, uint8_t *buffer)
    }
 
    // Open the FAT transfer directory, on the Beeb's storage
-   char fatDir[sizeof fatDirectory + 2];
+   char fatDir[sizeof fatDirectory + 2 + FILESYSTEM_FOLDER_MAX];
    if (!filesystemStoragePath(fatDirectory, fatDir, sizeof fatDir))
       return false;
    fsResult = fsr_opendir(&dirObject, fatDir);
@@ -2894,7 +2991,7 @@ bool filesystemOpenFatForRead(uint32_t fileNumber, uint32_t blockNumber)
    }
 
    // Open the FAT transfer directory, on the Beeb's storage
-   char fatDir[sizeof fatDirectory + 2];
+   char fatDir[sizeof fatDirectory + 2 + FILESYSTEM_FOLDER_MAX];
    if (!filesystemStoragePath(fatDirectory, fatDir, sizeof fatDir))
       return false;
    fsResult = fsr_opendir(&dirObject, fatDir);
@@ -2922,7 +3019,7 @@ bool filesystemOpenFatForRead(uint32_t fileNumber, uint32_t blockNumber)
          fsr_closedir(&dirObject);
          return false;
       } else {
-         char tempfileName[514];
+         char tempfileName[sizeof fatDir + sizeof fsInfo.fname + 1];
          // Assemble the full path name and file name for the requested file
          snprintf(tempfileName, sizeof(tempfileName), "%s/%s", fatDir, fsInfo.fname);
          fsr_closedir(&dirObject);

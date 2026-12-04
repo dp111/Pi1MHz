@@ -38,9 +38,11 @@ Pi1MHz_t * const Pi1MHz = &pi_struct;
 void Pi1MHz_LED(int led) { (void)led; }
 
 static const char *cfg_storage;        /* storage= in Pi1MHz.cfg */
+static const char *cfg_folder;         /* beeb_folder= */
 const char *config_get(const char *key)
 {
-   return strcmp(key, "storage") == 0 ? cfg_storage : NULL;
+   return strcmp(key, "storage") == 0 ? cfg_storage
+        : strcmp(key, "beeb_folder") == 0 ? cfg_folder : NULL;
 }
 bool config_beeb_write_protected(void) { return false; }
 uint32_t RPI_GetSystemTime(void) { return 0; }
@@ -2617,6 +2619,118 @@ static const char *lun0_volume(void)
    return v;
 }
 
+/* beeb_folder: the LUN images, host names and paths under a folder. */
+static void test_beeb_folder(void)
+{
+   static char why[640];
+   char a[80], b[80], c[80], d[80], e[80], h1[80], h2[80], h3[80];
+   FILINFO fi;
+
+   (void)f_mkdir("/BF");
+   (void)f_mkdir("1:/BF");
+   put_lun0("/BF", "sdf");
+   put_lun0("1:/BF", "usbf");
+   put_lun0("", "sd");
+
+   cfg_storage = NULL;
+   cfg_folder = "\\BF//";                 /* normalised to "/BF" */
+   usb_mounted = true;
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   bool started = filesystemSetLunStatus(0, true);
+   bool in_folder = leaked_on("/BF/BeebSCSI0/scsi0.dat");
+   bool busy = filesystemHostPathBusy("/BF/BeebSCSI0/scsi0.dat");
+   bool busy_dir = filesystemHostPathBusy("/BF");
+   bool busy_root_img = filesystemHostPathBusy("/BeebSCSI0/scsi0.dat");
+   int8_t lun = filesystemLunFromHostPath("/bf/BeebSCSI0/scsi0.dat");
+   const char *st = filesystemStorageFolderState();
+   snprintf(why, sizeof why, "folder \"%s\" (%s), started %d, in folder %d, busy %d/%d, root image busy %d, LUN %d",
+            filesystemStorageFolder(), st ? st : "-", started, in_folder, busy, busy_dir, busy_root_img, lun);
+   check("beeb_folder on the card: LUN 0 is the folder's; host checks in it",
+         !strcmp(filesystemStorageFolder(), "/BF") && st && !strcmp(st, "there") &&
+         started && in_folder && busy && busy_dir && !busy_root_img && lun == 0, why);
+
+   bool fits = filesystemStoragePath("/x.ssd", a, sizeof a) && filesystemStoragePath("x.ssd", b, sizeof b) &&
+               filesystemStoragePath("/", c, sizeof c) && filesystemStoragePath("Pi1MHz/R.rom", d, sizeof d) &&
+               filesystemStoragePath("0:/x", e, sizeof e);
+   bool climb = filesystemStoragePath("a/../../b", h1, sizeof h1) || filesystemStoragePath("..\\b", h1, sizeof h1) ||
+                filesystemStoragePath("/. ./b", h1, sizeof h1);
+   char small[8];
+   bool too_long = filesystemStoragePath("/x.ssd", small, sizeof small);
+   snprintf(why, sizeof why, "fits %d: %s | %s | %s | %s | %s; climbs %d; too long %d", fits, a, b, c, d, e, climb, too_long);
+   check("beeb_folder: Beeb paths under it, the Pi's folder and a volume left alone, \"..\" refused",
+         fits && !strcmp(a, "/BF/x.ssd") && !strcmp(b, "/BF/x.ssd") && !strcmp(c, "/BF") &&
+         !strcmp(d, "Pi1MHz/R.rom") && !strcmp(e, "0:/x") && !climb && !too_long, why);
+
+   bool m1 = filesystemHostToBeeb("/BF/Games/x.ssd", h1, sizeof h1);
+   bool m2 = filesystemHostToBeeb("/", h2, sizeof h2);
+   bool m3 = filesystemHostToBeeb("/bf/", h3, sizeof h3);
+   bool m4 = filesystemHostToBeeb("/BFX/y", a, sizeof a) || filesystemHostToBeeb("/Other", a, sizeof a);
+   snprintf(why, sizeof why, "%d %s | %d %s | %d %s | outside %d", m1, h1, m2, h2, m3, h3, m4);
+   check("beeb_folder: host paths as the Beeb names them",
+         m1 && !strcmp(h1, "/Games/x.ssd") && m2 && !strcmp(h2, "/") && m3 && !strcmp(h3, "/") && !m4, why);
+
+   /* on the USB drive: "1:/BF" */
+   cfg_storage = "usb";
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   started = filesystemSetLunStatus(0, true);
+   in_folder = leaked_on("1:/BF/BeebSCSI0/scsi0.dat");
+   snprintf(why, sizeof why, "started %d, in 1:/BF %d", started, in_folder);
+   check("beeb_folder on the USB drive: LUN 0 is the drive folder's", started && in_folder, why);
+
+   /* a folder that is not there: fails, and is never made */
+   cfg_storage = NULL;
+   cfg_folder = "/NOPE";
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   started = filesystemSetLunStatus(0, true);
+   st = filesystemStorageFolderState();
+   bool made = f_stat("/NOPE", &fi) == FR_OK;
+   bool root_open = leaked_on("/BeebSCSI0/scsi0.dat");
+   snprintf(why, sizeof why, "started %d, made %d, root image open %d, state %s", started, made, root_open, st ? st : "-");
+   check("beeb_folder not there: LUN 0 fails, nothing made, never the root's",
+         !started && !made && !root_open && st && !strncmp(st, "NOT THERE", 9), why);
+
+   /* not a folder name: fails the same way */
+   cfg_folder = "/a/../b";
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   started = filesystemSetLunStatus(0, true);
+   st = filesystemStorageFolderState();
+   root_open = leaked_on("/BeebSCSI0/scsi0.dat");
+   snprintf(why, sizeof why, "started %d, root image open %d, state %s", started, root_open, st ? st : "-");
+   check("beeb_folder \"/a/../b\": not a folder name, LUN 0 fails",
+         !started && !root_open && st && !strncmp(st, "NOT A FOLDER", 12), why);
+
+   /* dots and spaces only are ".." to FatFs: not a folder name either */
+   cfg_folder = "/... ";
+   stop_all();
+   filesystemReset();
+   st = filesystemStorageFolderState();
+   check("beeb_folder \"/... \": not a folder name", st && !strncmp(st, "NOT A FOLDER", 12), st ? st : "-");
+
+   /* "/" or empty: no folder, the card's root as before */
+   cfg_folder = "/";
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   started = filesystemSetLunStatus(0, true);
+   snprintf(why, sizeof why, "started %d, root image %d, state %s", started, leaked_on("/BeebSCSI0/scsi0.dat"),
+            filesystemStorageFolderState() ? filesystemStorageFolderState() : "none");
+   check("beeb_folder \"/\": none - the card's root",
+         started && leaked_on("/BeebSCSI0/scsi0.dat") && filesystemStorageFolderState() == NULL &&
+         filesystemStorageFolder()[0] == '\0', why);
+
+   cfg_folder = NULL;
+   stop_all();
+   filesystemReset();
+}
+
 static void test_storage(void)
 {
    static char why[200];
@@ -3029,6 +3143,7 @@ int main(int argc, char **argv)
    test_review_fixes_full();
    test_review_fixes_2();
    test_title_cache();                  /* it remounts the card */
+   test_beeb_folder();                  /* it moves the Beeb's root, and back */
    test_storage();                      /* it moves the storage */
    test_storage_choice();               /* last: the choice lasts till restart */
    test_storage_choice_smb();

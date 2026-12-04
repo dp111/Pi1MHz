@@ -73,9 +73,13 @@ static inline void jim_write32(uint32_t off, uint32_t v)
    cwd, is left unrecorded: the interlock fails open rather than ever
    matching the wrong file. */
 #define FAT_OPEN_PATH_MAX 130u
+/* The volume ("2:") and the beeb_folder in front of a Beeb path. */
+#define FAT_ROOT_EXTRA (3u + FILESYSTEM_FOLDER_MAX)
+/* A recorded path has the folder in front: it is compared with card paths. */
+#define FAT_RECORD_PATH_MAX (FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA)
 static volatile bool fat_open_valid[16];
 static bool fat_dir_private[16];   /* config_private: this slot's directory is the Pi's folder */
-static char fat_open_path[16][FAT_OPEN_PATH_MAX];
+static char fat_open_path[16][FAT_RECORD_PATH_MAX];
 static char fat_cwd[FAT_OPEN_PATH_MAX] = "/";
 static bool fat_cwd_known = true;
 /* MMFS does NOT keep its image store open: it resolves BEEB.MMB to a start
@@ -103,12 +107,27 @@ static volatile bool fat_raw_sector_seen;
 static volatile bool fat_file_open[16];
 static volatile bool fat_dir_open[16];
 
+static bool fat_join(char *out, size_t size, const char *dir, const char *name);
+static bool fat_own_cwd(void);
+
 static void fat_open_record(unsigned int handle, const char *name)
 {
-   char joined[FAT_OPEN_PATH_MAX];
+   char joined[FAT_RECORD_PATH_MAX];
    const char *path = name;
+   /* The Pi's own folder is at the card's root; the Beeb's files are in
+      the beeb_folder, on whichever volume. */
+   const char *folder = filesystemPiFolder(name) ? "" : filesystemStorageFolder();
 
    fat_open_valid[handle] = false;
+   /* As fat_beeb_name opened it: joined to this service's own directory,
+      ".." clamped at "/", so "/../X" under a folder is recorded as "/X". */
+   char resolved[FAT_OPEN_PATH_MAX];
+   if ((name[0] != '/' || filesystemStorageFolder()[0] != '\0') && !filesystemNamesVolume(name) &&
+       !filesystemPiFolder(name) && fat_own_cwd()) {
+      if (!fat_join(resolved, sizeof resolved, fat_cwd, name))
+         return;
+      name = resolved;
+   }
    if (filesystemNamesVolume(name)) {
       /* names its own volume: recorded as it is */
    } else if (!filesystemPathOnCard(name)) {
@@ -117,24 +136,31 @@ static void fat_open_record(unsigned int handle, const char *name)
          volume's directory. */
       const char *vol = filesystemStorageOnSmb() ? "2:" : "1:";
       int n = (name[0] == '/')
-            ? snprintf(joined, sizeof joined, "%s%s", vol, name)
+            ? snprintf(joined, sizeof joined, "%s%s%s", vol, folder, name)
             : !fat_cwd_known ? -1
-            : snprintf(joined, sizeof joined, "%s%s/%s", vol,
+            : snprintf(joined, sizeof joined, "%s%s%s/%s", vol, folder,
                        (fat_cwd[0] == '/' && fat_cwd[1] == '\0') ? "" : fat_cwd, name);
       if (n < 0 || (size_t)n >= sizeof joined)
          return;
       path = joined;
    } else if (name[0] != '/') {
-      /* On the card.  With the storage on the drive or the share this is
-         the Pi's own folder ("Pi1MHz/<n>.rom"), relative to the card's
-         directory, which the Beeb's directory changes (all on the other
-         volume) leave at the root. */
+      /* On the card.  With the storage on the drive or the share, or a
+         beeb_folder, the Pi's own folder ("Pi1MHz/<n>.rom") is relative to
+         the card's directory, which the Beeb's directory changes (on the
+         other volume, or this service's own) leave at the root. */
       int n;
-      const char *cwd = filesystemStorageOffCard() ? "/" : fat_cwd;
-      if (!filesystemStorageOffCard() && !fat_cwd_known)
+      bool root = filesystemStorageOffCard() ||
+                  (filesystemPiFolder(name) && filesystemStorageFolder()[0] != '\0');
+      const char *cwd = root ? "/" : fat_cwd;
+      if (!root && !fat_cwd_known)
          return;
-      n = snprintf(joined, sizeof joined, "%s/%s",
+      n = snprintf(joined, sizeof joined, "%s%s/%s", folder,
                    (cwd[0] == '/' && cwd[1] == '\0') ? "" : cwd, name);
+      if (n < 0 || (size_t)n >= sizeof joined)
+         return;
+      path = joined;
+   } else if (folder[0] != '\0') {
+      int n = snprintf(joined, sizeof joined, "%s%s", folder, name);
       if (n < 0 || (size_t)n >= sizeof joined)
          return;
       path = joined;
@@ -197,9 +223,7 @@ static const char *fat_path_norm(const char *p)
    (FatFs keeps one per volume).  The share has no current directory of its
    own: this service keeps it (fat_cwd) and joins relative names to it.  A
    name with its own volume, or in the Pi's own folder, is left alone. */
-static char fat_path_a[DISC_MAX_PATH + 3], fat_path_b[DISC_MAX_PATH + 3];
-
-static bool fat_join(char *out, size_t size, const char *dir, const char *name);
+static char fat_path_a[DISC_MAX_PATH + FAT_ROOT_EXTRA], fat_path_b[DISC_MAX_PATH + FAT_ROOT_EXTRA];
 
 /* Which volume the Beeb's storage is on: deciding it, if this is the first
    use since a BBC reset. */
@@ -211,6 +235,16 @@ static bool fat_on_share(void)
 static bool fat_off_card(void)
 {
    return filesystemStorageRoot()[0] != '\0';
+}
+
+/* This service keeps the Beeb's current directory itself (fat_cwd) and
+   joins relative names to it: on the share, which has none of its own, and
+   under a beeb_folder on any volume, where it is the Beeb's view (the
+   folder is its "/") and fat_join keeps ".." from climbing out.  The folder
+   first: it is known without deciding the storage. */
+static bool fat_own_cwd(void)
+{
+   return filesystemStorageFolder()[0] != '\0' || fat_on_share();
 }
 
 /* ---- config_private=1 ----
@@ -292,13 +326,20 @@ static bool fat_private_entry(const FILINFO *fi)
    return config_private_leaf(f);
 }
 
+/* A name too long to put under the folder fails, rather than open outside
+   it; with no folder, as before, the name itself. */
+static const char *fat_no_fit(const char *name)
+{
+   return filesystemStorageFolder()[0] != '\0' ? fat_private_bad : name;
+}
+
 /* The storage-rooted name FatFs opens for a Beeb path (the path itself
    if that does not fit). */
 static const char *fat_storage(const char *path, char *buf, size_t size)
 {
    if (fat_private_name(path))
       return fat_private_bad;
-   return filesystemStoragePath(path, buf, size) ? buf : path;
+   return filesystemStoragePath(path, buf, size) ? buf : fat_no_fit(path);
 }
 
 static const char *fat_beeb_name(const char *name, char *buf, size_t size)
@@ -309,13 +350,14 @@ static const char *fat_beeb_name(const char *name, char *buf, size_t size)
       (a power-on wait for a USB drive, the share's logon), and a name in
       the Pi's own folder - the help screen's ROM list, after every reset -
       does not depend on that */
-   if (name[0] != '/' && !filesystemNamesVolume(name) && !filesystemPiFolder(name) &&
-       fat_on_share()) {
+   /* under a beeb_folder an absolute name is resolved too: "/.." is "/" */
+   if ((name[0] != '/' || filesystemStorageFolder()[0] != '\0') &&
+       !filesystemNamesVolume(name) && !filesystemPiFolder(name) && fat_own_cwd()) {
       char abs[DISC_MAX_PATH + 3];
       if (!fat_join(abs, sizeof abs, fat_cwd, name))
-         return name;                    /* too long: fails on the card's FatFs */
+         return fat_no_fit(name);        /* too long: fails on the card's FatFs */
       /* not fat_storage: its fallback would be abs, which is this frame's */
-      return filesystemStoragePath(abs, buf, size) ? buf : name;
+      return filesystemStoragePath(abs, buf, size) ? buf : fat_no_fit(name);
    }
    return fat_storage(name, buf, size);
 }
@@ -461,7 +503,7 @@ static FRESULT fat_wild_expand(const char *name, char *out, size_t size,
    const char *slash = strrchr(name, '/');
    const char *pat = (slash != NULL) ? slash + 1 : name;
    size_t dlen = (size_t)(pat - name);
-   char sbuf[FAT_OPEN_PATH_MAX + 3];
+   char sbuf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    fat_wild_name_t best;
 
    if (star == NULL) {
@@ -488,7 +530,7 @@ void fat_service_wild_leaves(const char *dir, const char *const *pats, unsigned 
                              char *leaf, size_t size)
 {
    static fat_wild_name_t best[FAT_WILD_MAX];   /* main loop only; 1.5 KB off its stack */
-   char sbuf[FAT_OPEN_PATH_MAX + 3];
+   char sbuf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
 
    if (n > FAT_WILD_MAX)
       n = FAT_WILD_MAX;
@@ -511,7 +553,7 @@ void fat_service_wild_leaves(const char *dir, const char *const *pats, unsigned 
    share's is this service's own. */
 static FRESULT fat_getcwd(char *buf, UINT len)
 {
-   if (fat_on_share()) {
+   if (fat_own_cwd()) {
       if (strlen(fat_cwd) >= len)
          return FR_NOT_ENOUGH_CORE;
       strcpy(buf, fat_cwd);
@@ -528,16 +570,17 @@ static FRESULT fat_getcwd(char *buf, UINT len)
    return result;
 }
 
-/* chdir on the share: name joined to fat_cwd, and it must be a directory. */
-static FRESULT fat_share_chdir(const char *name)
+/* chdir on the share, or under a beeb_folder (fat_own_cwd): name joined
+   to fat_cwd, and it must be a directory. */
+static FRESULT fat_own_chdir(const char *name)
 {
    char abs[FAT_OPEN_PATH_MAX];
-   char path[FAT_OPEN_PATH_MAX + 3];
+   char path[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    FILINFO fi;
    if (!fat_join(abs, sizeof abs, fat_cwd, name))
       return FR_INVALID_NAME;
    if (strcmp(abs, "/") != 0) {
-      FRESULT r = fsr_stat(filesystemStoragePath(abs, path, sizeof path) ? path : abs, &fi);
+      FRESULT r = fsr_stat(filesystemStoragePath(abs, path, sizeof path) ? path : fat_no_fit(abs), &fi);
       if (r == FR_NO_FILE)
          r = FR_NO_PATH;
       if (r != FR_OK)
@@ -559,7 +602,7 @@ static FRESULT fat_share_chdir(const char *name)
 #define FAT_RAW_NO_DRIVE 0xFFu
 static BYTE fat_raw_drive(uint8_t beeb_drive)
 {
-   if (beeb_drive != 0u || fat_on_share())
+   if (beeb_drive != 0u || filesystemStorageFolder()[0] != '\0' || fat_on_share())
       return FAT_RAW_NO_DRIVE;
    return fat_off_card() ? 1u : 0u;
 }
@@ -612,9 +655,13 @@ bool beeb_path_busy_besides_lun(const char *host_path)
    /* Those two keep their paths without a volume: with the storage on the
       USB drive their files are not the card's. */
    bool card = filesystemPathOnCard(host_path);
+   /* FujiNet keeps the Beeb's names: the host path as the Beeb sees it
+      under a beeb_folder (none - outside it - is not FujiNet's) */
+   char beeb[512];
+   bool fuji = card && filesystemHostToBeeb(host_path, beeb, sizeof beeb);
    return fat_service_file_in_use(host_path)
        || (card && M5000_recording_path_busy(host_path))   /* a WAV still being flushed */
-       || (card && fujibus_service_path_busy(host_path));  /* a FujiNet-mounted image */
+       || (fuji && fujibus_service_path_busy(beeb));       /* a FujiNet-mounted image */
 }
 
 bool beeb_path_busy(const char *host_path)
@@ -715,6 +762,7 @@ static void fat_dirent_record(uint8_t *rec, const FILINFO *info)
 static char fat_slot_dir[16][FAT_OPEN_PATH_MAX];
 static char fat_keep_path[16][FAT_OPEN_PATH_MAX];
 static BYTE fat_keep_mode[16];          /* 0 = nothing kept (FA_READ is 1) */
+static uint8_t fat_keep_folder[16];    /* and its beeb_folder (filesystemStorageFolderGen) */
 static char fat_keep_vol[16];           /* the storage it was opened on: its root's
                                            first character ('\0' the card) */
 static uint16_t fat_id;                 /* the boot id; 0 = not taken yet */
@@ -868,7 +916,7 @@ static bool fat_slot_find(const char *dir, const char *short83, char *name, size
 {
    DIR d;
    FILINFO fi;
-   char buf[FAT_OPEN_PATH_MAX + 3];
+   char buf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    bool found = false;
    if (fsr_opendir(&d, fat_storage(dir, buf, sizeof buf)) != FR_OK)
       return false;
@@ -889,7 +937,7 @@ static bool fat_slot_find(const char *dir, const char *short83, char *name, size
    its last part may be an 8.3 name made by fat_short_name(): look it up. */
 static bool fat_slot_resolve(unsigned int slot, const char *name, char *abs, size_t size)
 {
-   char buf[FAT_OPEN_PATH_MAX + 3];
+   char buf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    FILINFO fi;
    if (!fat_join(abs, size, fat_slot_base(slot), name))
       return false;
@@ -911,10 +959,11 @@ static bool fat_slot_resolve(unsigned int slot, const char *name, char *abs, siz
 /* A kept file closed by a BBC reset: open it again, by its path. */
 static FRESULT fat_slot_reopen(unsigned int slot)
 {
-   char buf[FAT_OPEN_PATH_MAX + 3];
+   char buf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    if (fat_file_open[slot] || fat_keep_mode[slot] == 0u)
       return fat_file_open[slot] ? FR_OK : FR_INVALID_OBJECT;
-   if (fat_keep_vol[slot] != filesystemStorageRoot()[0])
+   if (fat_keep_vol[slot] != filesystemStorageRoot()[0] ||
+       fat_keep_folder[slot] != filesystemStorageFolderGen())
       return FR_NO_FILE;                /* not the storage it was opened on */
    const char *path = fat_storage(fat_keep_path[slot], buf, sizeof buf);
    FRESULT r = fsr_open(&fileObject[slot], path, fat_keep_mode[slot]);
@@ -985,7 +1034,7 @@ static uint32_t fat_name_id(const char *dir, const char *name)
 static FRESULT fat_dir_block(unsigned int slot, uint32_t block, uint8_t *out)
 {
    const char *dir = fat_slot_base(slot);
-   char buf[FAT_OPEN_PATH_MAX + 3];
+   char buf[FAT_OPEN_PATH_MAX + FAT_ROOT_EXTRA];
    uint32_t first = block * 16u, index = 0;
    bool root = strcmp(dir, "/") == 0;
    DIR d;
@@ -1145,6 +1194,7 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
                     strcpy(fat_keep_path[data & 15], abs);
                     fat_keep_mode[data & 15] = mode & (BYTE)(FA_READ | FA_WRITE);
                     fat_keep_vol[data & 15] = filesystemStorageRoot()[0];
+                    fat_keep_folder[data & 15] = filesystemStorageFolderGen();
                 }
             }
             Pi1MHz_MemoryWrite(addr, result);
@@ -1380,8 +1430,8 @@ static void fat_service_execute(uint32_t command_pointer, uint32_t addr, uint8_t
             break;
         }
         const char *name = (const char *)&Pi1MHz->JIM_ram[command_pointer + 1];
-        if (fat_on_share() && !filesystemNamesVolume(name)) {
-            Pi1MHz_MemoryWrite(addr, fat_share_chdir(name));
+        if (fat_own_cwd() && !filesystemNamesVolume(name)) {
+            Pi1MHz_MemoryWrite(addr, fat_own_chdir(name));
             break;
         }
         result = f_chdir( fat_beeb_path(command_pointer + 1, fat_path_a, sizeof fat_path_a) );

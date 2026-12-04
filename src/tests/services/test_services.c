@@ -126,6 +126,8 @@ const char *filesystemStorageRoot(void) { return storage_root; }
 bool filesystemStorageOnUsb(void) { return storage_root[0] == '1'; }
 bool filesystemStorageOnSmb(void) { return storage_root[0] == '2'; }
 bool filesystemStorageOffCard(void) { return storage_root[0] != '\0'; }
+const char *filesystemStorageFolder(void) { return ""; }
+uint8_t filesystemStorageFolderGen(void) { return 0; }
 
 unsigned char disk_type(void) { return 42; }
 

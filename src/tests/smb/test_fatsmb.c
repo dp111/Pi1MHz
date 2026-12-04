@@ -72,6 +72,10 @@ const char *filesystemStorageRoot(void) { return storage_root; }
 bool filesystemStorageOnUsb(void) { return storage_root[0] == '1'; }
 bool filesystemStorageOnSmb(void) { return storage_root[0] == '2'; }
 bool filesystemStorageOffCard(void) { return storage_root[0] != '\0'; }
+static const char *folder = "";        /* beeb_folder, as filesystem.c read it */
+static uint8_t folder_gen;
+const char *filesystemStorageFolder(void) { return folder; }
+uint8_t filesystemStorageFolderGen(void) { return folder_gen; }
 bool filesystemMount(void) { return true; }
 bool filesystemDismount(void) { return true; }
 static bool (*eject_cb)(void);
@@ -465,6 +469,42 @@ int main(void)
       check("the share's free space, in 256-byte units", r == FR_OK && got > 0 &&
             diff <= want / 100u + 65536u, why);
    }
+
+   puts("-- beeb_folder on the share");
+   (void)fsr_mkdir("2:/BF");
+   make_file("2:/BF/BEEB.MMB", 8192, 9);
+   folder = "/BF"; folder_gen++;
+   bbc_reset();
+   check("/BEEB.MMB is the folder's", open_cmd(6, "/BEEB.MMB", FA_READ) == FR_OK &&
+         rw_cmd(6, 4, 0, 512) == FR_OK && data_ok(0, 512, 9), "the share root's");
+   close_cmd(6);
+   check("mkdir (10) in it", name_cmd(3, 10, "NEWD") == FR_OK && server_exists("BF/NEWD") &&
+         !server_exists("NEWD"), "not in BF");
+   check("chdir NEWD", name_cmd(3, 11, "NEWD") == FR_OK, "refused");
+   buf_cmd(3, 18);
+   check("getcwd: /NEWD, not /BF/NEWD", !strcmp((char *)buf(), "/NEWD"), (char *)buf());
+   check("chdir .. twice", name_cmd(3, 11, "..") == FR_OK && name_cmd(3, 11, "..") == FR_OK, "refused");
+   buf_cmd(3, 18);
+   check("...stops at the folder: /", !strcmp((char *)buf(), "/"), (char *)buf());
+   check("BEEB.MMB relative is still the folder's", open_cmd(6, "BEEB.MMB", FA_READ) == FR_OK &&
+         rw_cmd(6, 4, 0, 512) == FR_OK && data_ok(0, 512, 9), "the share root's");
+   close_cmd(6);
+   check("\"/../BEEB.MMB\" is the folder's", open_cmd(6, "/../BEEB.MMB", FA_READ) == FR_OK &&
+         rw_cmd(6, 4, 0, 512) == FR_OK && data_ok(0, 512, 9), "the share root's");
+   close_cmd(6);
+   check("\"..\\BEEB.MMB\" is refused", open_cmd(6, "..\\BEEB.MMB", FA_READ) != FR_OK, "opened");
+   check("unlink (16) NEWD", name_cmd(3, 16, "NEWD") == FR_OK && !server_exists("BF/NEWD"), "still there");
+   check("the Pi's own folder stays on the card", open_cmd(6, "Pi1MHz/TEST.rom", FA_READ) == FR_OK &&
+         rw_cmd(6, 4, 0, 8) == FR_OK && !memcmp(buf(), "CARDROM!", 8), "not the card's");
+   close_cmd(6);
+   folder = "/NOPE"; folder_gen++;
+   bbc_reset();
+   check("a folder not there: the Beeb's files fail", open_cmd(6, "/BEEB.MMB", FA_READ) != FR_OK &&
+         name_cmd(3, 10, "D") != FR_OK && !server_exists("NOPE"), "opened or made");
+   folder = ""; folder_gen++;
+   bbc_reset();
+   (void)fsr_unlink("2:/BF/BEEB.MMB");
+   (void)fsr_unlink("2:/BF");
 
    puts("-- storage changed, eject");
    check("kept again", open_cmd(11, "ELITE2.SSD", 0x80 | FA_READ) == FR_OK, "refused");

@@ -66,6 +66,7 @@ const config_key_t config_keys[] = {
    KEY_INT(S_WEB, "webdav_utc_offset_minutes", -1440, 1440, "0", "Minutes east of UTC, for WebDAV file dates (60 = BST)"),
 
    KEY_CHOICE(S_SHARE, "storage", "sd|usb|smb", "sd", "Where the Beeb's discs and files are: SD card, USB drive or share"),
+   KEY_TEXT(S_SHARE, "beeb_folder", "", "A folder on that storage the Beeb sees as its root, e.g. /Games"),
    KEY_TEXT(S_SHARE, "smb_server", "", "The network share's computer: an address or a name"),
    KEY_TEXT(S_SHARE, "smb_share", "", "The share's name on that computer"),
    KEY_TEXT(S_SHARE, "smb_user", "", "The user the Pi logs on to the share as"),

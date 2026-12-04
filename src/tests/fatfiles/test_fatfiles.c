@@ -46,6 +46,10 @@ const char *filesystemStorageRoot(void) { return on_usb ? "1:" : ""; }
 bool filesystemStorageOnUsb(void) { return on_usb; }
 bool filesystemStorageOnSmb(void) { return false; }
 bool filesystemStorageOffCard(void) { return on_usb; }
+static const char *folder = "";           /* beeb_folder, as filesystem.c read it */
+static uint8_t folder_gen;
+const char *filesystemStorageFolder(void) { return folder; }
+uint8_t filesystemStorageFolderGen(void) { return folder_gen; }
 bool filesystemMount(void) { return true; }
 bool filesystemDismount(void) { return true; }
 static bool (*eject_cb)(void);
@@ -536,6 +540,84 @@ int main(void)
       }
       memset(blk(4), 0, 8); blk(4)[0] = 8; go(4);
       ok(!saw_cfg && !saw_wifi && saw_rom, "the listing skips Pi1MHz.cfg and WiFi.profile, keeps ROM10.rom");
+   }
+
+   puts("-- beeb_folder: the Beeb's root is a folder on the card");
+   {
+      FILINFO fi;
+      char cwd[64];
+      (void)f_mkdir("/Pi1MHz");
+      assert(f_mkdir("/ROOTF") == FR_OK && f_mkdir("/ROOTF/GAMES") == FR_OK);
+      make_file("/ROOTF/BEEB.MMB", 8192, 5);
+      make_file("/ROOTF/GAMES/Elite.ssd", 4096, 6);
+      make_file("/Pi1MHz/ROMF.rom", 512, 7);
+      make_file("/BEEB.MMB", 8192, 4);          /* the card root's: never the Beeb's now */
+      shared_chdir("/");
+      folder = "/ROOTF"; folder_gen++;
+      bbc_reset();
+#define CWD() (memset(blk(4), 0, 16), blk(4)[0] = 18, put32(blk(4) + 4, BUF), go(4) == FR_OK \
+               ? (snprintf(cwd, sizeof cwd, "%s", (const char *)buf()), cwd) : "?")
+      ok(opens(4, "/BEEB.MMB", 5), "\"/BEEB.MMB\" is the folder's, not the card root's");
+      ok(opens(4, "BEEB.MMB", 5), "...and relative, from the folder");
+      ok(strcmp(CWD(), "/") == 0, "the Beeb's directory is \"/\": the folder never shows");
+      ok(shared_chdir("GAMES") == FR_OK && strcmp(CWD(), "/GAMES") == 0, "*DIR GAMES: \"/GAMES\"");
+      ok(f_open_cmd(4, "Elite.ssd", FA_READ) == FR_OK && rw_cmd(4, 4, 0, 512) == FR_OK && data_ok(0, 512, 6),
+         "a relative name in it");
+      ok(fat_service_file_in_use("/ROOTF/GAMES/Elite.ssd"), "the interlock has the card path, folder and all");
+      ok(!fat_service_file_in_use("/GAMES/Elite.ssd"), "...not the same name at the card's root");
+      ok(fat_service_file_in_use("/ROOTF"), "...and the folder holding it is busy");
+      f_close_cmd(4);
+      ok(shared_chdir("..") == FR_OK && shared_chdir("..") == FR_OK && strcmp(CWD(), "/") == 0,
+         "\"..\" stops at the folder");
+      ok(opens(4, "BEEB.MMB", 5), "...and the folder's BEEB.MMB is still the one");
+      ok(opens(4, "/../BEEB.MMB", 5), "\"/../BEEB.MMB\" is the folder's too");
+      ok(f_open_cmd(4, "/../GAMES/Elite.ssd", FA_READ) == FR_OK &&
+         fat_service_file_in_use("/ROOTF/GAMES/Elite.ssd"), "...and the interlock has the file it opened");
+      f_close_cmd(4);
+      ok(f_open_cmd(4, "..\\BEEB.MMB", FA_READ) != FR_OK, "\"..\\\" (FatFs splits on it) is refused");
+      ok(f_open_cmd(4, "GAMES\\..\\..\\BEEB.MMB", FA_READ) != FR_OK, "...deeper too");
+      ok(f_open_cmd(4, "/. ./BEEB.MMB", FA_READ) != FR_OK, "...and dots with spaces (FatFs refuses that one too)");
+      ok(opens(4, "Pi1MHz/ROMF.rom", 7) && opens(4, "/Pi1MHz/ROMF.rom", 7),
+         "the Pi's own folder stays at the card's root");
+      ok(fat_service_file_in_use("/Pi1MHz/ROMF.rom") == false, "(closed again)");
+      ok(f_open_cmd(4, "Pi1MHz/ROMF.rom", FA_READ) == FR_OK && fat_service_file_in_use("/Pi1MHz/ROMF.rom"),
+         "...and is recorded at the root");
+      f_close_cmd(4);
+      memset(blk(4), 0, 256); blk(4)[0] = 10; strcpy((char *)blk(4) + 1, "NEWDIR");
+      ok(go(4) == FR_OK && f_stat("/ROOTF/NEWDIR", &fi) == FR_OK && f_stat("/NEWDIR", &fi) != FR_OK,
+         "*CDIR makes it in the folder");
+      ok(slot_chdir(11, "/GAMES") == FR_OK && dir_block(11, 0) == FR_OK && ent_is(2, "ELITE   SSD"),
+         "a slot's own directory is in the folder");
+      memset(blk(4), 0, 16);
+      blk(4)[0] = 0; blk(4)[1] = 0;
+      put32(blk(4) + 4, BUF); put32(blk(4) + 8, 0); put32(blk(4) + 12, 1);
+      ok(go(4) == RES_PARERR, "no raw sectors: MMFS's own FAT code would find the root's BEEB.MMB");
+      /* a kept file is not reopened in another folder after a reset */
+      ok(f_open_cmd(5, "/BEEB.MMB", 0x80 | FA_READ) == FR_OK, "a kept open of BEEB.MMB");
+      ok(rw_cmd(5, 4, 0, 512) == FR_OK && data_ok(0, 512, 5), "...read");
+      bbc_reset();
+      ok(rw_cmd(5, 4, 0, 512) == FR_OK && data_ok(0, 512, 5), "same folder: reopened after a reset");
+      assert(f_mkdir("/ROOTG") == FR_OK);
+      make_file("/ROOTG/BEEB.MMB", 8192, 8);   /* the same name in the other folder */
+      folder = "/ROOTG"; folder_gen++;
+      bbc_reset();
+      ok(rw_cmd(5, 4, 0, 512) != FR_OK, "a new folder at the reset: the kept file is not reopened in it");
+      f_close_cmd(5);
+
+      puts("-- beeb_folder that is not there");
+      folder = "/NOTHERE"; folder_gen++;
+      bbc_reset();
+      ok(f_open_cmd(4, "/BEEB.MMB", FA_READ) != FR_OK, "the Beeb's files fail: never the card root's");
+      ok(f_open_cmd(4, "/X.TXT", FA_WRITE | FA_CREATE_ALWAYS) != FR_OK && f_stat("/X.TXT", &fi) != FR_OK,
+         "...nothing is made at the root");
+      memset(blk(4), 0, 256); blk(4)[0] = 10; strcpy((char *)blk(4) + 1, "D");
+      ok(go(4) != FR_OK && f_stat("/NOTHERE", &fi) != FR_OK, "...and the folder is not made");
+      ok(opens(4, "Pi1MHz/ROMF.rom", 7), "the Pi's own folder still works");
+
+      folder = ""; folder_gen++;
+      bbc_reset();
+      ok(opens(4, "/BEEB.MMB", 4), "no folder: the card's root again");
+#undef CWD
    }
 
    printf("%d checks, %d failures\n", checks, fails);
