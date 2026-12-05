@@ -280,6 +280,9 @@ int parse_operand(char *p,int len,operand *op,int req)
     s=skip_reg(p,&r);
     op->offset=0;
     if(s!=p){
+      /* A scalar register in a vector operand is r0-r15: r16+ spill into the
+         next field and the hardware reads a different operand (MEASURED). */
+      if(r>15) return 0;
       if (*s=='+'||*s=='-'){
         if(req==OP_VREG) return 0;
         op->offset=parse_expr(&s);
