@@ -1,7 +1,7 @@
-From 9f1e0ecd550864f44e9a0fd49921b27002895696 Mon Sep 17 00:00:00 2001
+From 5b7ee4188c8ab979b1526cc1b49c65beff0fdf31 Mon Sep 17 00:00:00 2001
 From: dp111 <dp111@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 12:21:59 +0100
-Subject: [PATCH 7/9] ip4_frag: drop a datagram whose fragments end beyond the
+Subject: [PATCH 7/8] ip4_frag: drop a datagram whose fragments end beyond the
  last fragment
 
 Fragments [0,8) MF, [16,24) MF and then [8,16) with MF==0 are
@@ -30,7 +30,7 @@ Claude-Session: https://claude.ai/code/session_01WXCX8VH6qZPmvFo4uyP1V5
  2 files changed, 82 insertions(+), 7 deletions(-)
 
 diff --git a/src/core/ipv4/ip4_frag.c b/src/core/ipv4/ip4_frag.c
-index 2652487b..fe25b7c7 100644
+index b9962b06..cec8c06d 100644
 --- a/src/core/ipv4/ip4_frag.c
 +++ b/src/core/ipv4/ip4_frag.c
 @@ -82,6 +82,7 @@
@@ -162,10 +162,10 @@ index 2652487b..fe25b7c7 100644
  
    /* Track the current number of pbufs current 'in-flight', in order to limit
 diff --git a/test/unit/ip4/test_ip4.c b/test/unit/ip4/test_ip4.c
-index 64ec1c4f..613c5bdf 100644
+index c32790ca..fa371d8b 100644
 --- a/test/unit/ip4/test_ip4.c
 +++ b/test/unit/ip4/test_ip4.c
-@@ -235,6 +235,42 @@ START_TEST(test_ip4_reass)
+@@ -299,6 +299,42 @@ START_TEST(test_ip4_reass)
  }
  END_TEST
  
@@ -208,9 +208,9 @@ index 64ec1c4f..613c5bdf 100644
  /* packets to 127.0.0.1 shall not be sent out to netif_default */
  START_TEST(test_127_0_0_1)
  {
-@@ -334,6 +370,7 @@ ip4_suite(void)
-   testfunc tests[] = {
+@@ -399,6 +435,7 @@ ip4_suite(void)
      TESTFUNC(test_ip4_frag),
+     TESTFUNC(test_ip4_frag_last_flag),
      TESTFUNC(test_ip4_reass),
 +    TESTFUNC(test_ip4_reass_frag_beyond_last),
      TESTFUNC(test_127_0_0_1),
