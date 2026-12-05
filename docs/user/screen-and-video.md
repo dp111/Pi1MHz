@@ -44,13 +44,14 @@ which screen is drawn into and which is shown, and copies of the screen to
 and from sideways RAM with `*SRWRITE`, `*SRREAD` and OSWORD &42 - so a
 program that saves its screen, draws over it and puts it back (Domesday
 does) shows the same on HDMI. MODEs 0-6 only; MODE 7 stays one screen.
-`*SRWRITE` and `*SRREAD` are followed in their full form with a length,
-as Domesday uses them (`*SRWRITE FFFF3000 +500 0000`): abbreviations
-(`*SRW.`) and the end-address form (`*SRREAD 3000 3500 8000 4`) still
-work on the Beeb but are not followed on HDMI.
+`*SRWRITE` and `*SRREAD` are followed with a length
+(`*SRWRITE FFFF3000 +500 0000`, as Domesday uses them) or an end address
+(`*SRREAD 3000 3500 8000 4`), in full or abbreviated (`*SRW.`). An
+abbreviation that two commands start (`*SRR.`: `*SRREAD` or `*SRROM`) is
+one the Pi cannot follow: it forgets what it knew of sideways RAM.
 
-For that it keeps two pages of RAM for its hooks: it raises OSHWM by two
-pages, and BASIC's PAGE with it (`&E00` becomes `&1000`). With a second
+For that it keeps a page of RAM for its hooks: it raises OSHWM by a page,
+and BASIC's PAGE with it (`&E00` becomes `&F00`). With a second
 processor BASIC's own PAGE does not move. So run it before loading
 a program - with a BASIC program in memory it stops and says so. If you do
 not want PAGE raised, use helper 24, today's redirector without shadow

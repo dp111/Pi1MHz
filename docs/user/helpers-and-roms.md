@@ -34,7 +34,7 @@ part of the standard firmware set.
 |---|---|---|
 | 0 | Shows the help screen (version, build date, Pi model, temperature, this list, and the file each of helpers 10-15 would load). When it is longer than the screen it stops at each screenful: press any key to go on, Escape to stop. That works from the Beeb's keyboard, over the serial redirector and over telnet | - |
 | 1 | Shows the Pi's status - firmware, network and IP address, storage, discs, devices - and from there (`E`) an editor for `Pi1MHz.cfg`. See [Status and settings](#status-and-settings-helper-1) | - |
-| 2 | Enables the screen redirector: everything the Beeb prints also appears on the Pi's HDMI output. On a Master it follows the shadow screens too, which raises PAGE by two pages. See [Screen and video](screen-and-video.md) | - |
+| 2 | Enables the screen redirector: everything the Beeb prints also appears on the Pi's HDMI output. On a Master it follows the shadow screens too, which raises PAGE by a page. See [Screen and video](screen-and-video.md) | - |
 | 3 | Loads ADFS into sideways RAM | `/Pi1MHz/ADFS.rom` |
 | 4 | Loads MMFS into sideways RAM | `/Pi1MHz/SWMMFS.rom` |
 | 5 | Loads MMFS2 into sideways RAM | `/Pi1MHz/SWMMFS2.rom` |

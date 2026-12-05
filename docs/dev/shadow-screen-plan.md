@@ -5,7 +5,10 @@ sections 1-5 where they differ (the push, the chunked records and the
 23,0,254 state command were replaced).  2026-11-24: pseudo addressing
 followed; *SRREAD/*SRWRITE read on the Beeb (shadowsr.asm), so no command
 text goes to the Pi; helper 2 takes two pages at OSHWM, and its own helper
-pages are 48-52.  Domesday on hardware: D1, D2 and the National A
+pages are 48-52.  2026-12-05 (branch shadow-1b): back to one page at OSHWM -
+the CLI hook sends the text of *SR commands only, the Pi reads it (every
+form), and each report is whole VDU 23s; shadowsr.asm is gone, helper 2's
+pages are 48-51.  See "One page again" below.  Domesday on hardware: D1, D2 and the National A
 bookmark (D5's mechanism) PASS, each with a V1.42 control, and S5 passes -
 see "Domesday on hardware" below; D4 (City disc) runs through FINSTAT.
 Not yet: MODE 7 shadow (G5).  The start-up copy stays the character copy
@@ -84,6 +87,63 @@ machine; all now golden cases in src/tests/bbcscreen):**
 - *MODEs 3 and 6*: 16 KB / 8 KB hold 25 rows of 640 / 320 and 384 / 192
   bytes more, off the picture; a scroll brings them into view, and a
   *SRWRITE of the screen saves them.
+
+## One page again (2026-12-05, branch shadow-1b)
+
+Supersedes the two-page Beeb side of "As built" below.  One resident page
+at OSHWM (OSHWM and an empty BASIC's PAGE up by &100), the hooks in
+shadowhooks.asm, 213 bytes, relocated from SH_RELOC_TABLE (19 high bytes):
+
+- BYTEV (OSBYTE 112-114) and WORDV (OSWORD &42) report as before; CLIV
+  reports only a command whose first two letters, after spaces and `*`s,
+  are SR (any case): the text after them, to and with its CR.  The Pi reads
+  it (swr_mirror_cli, restored from 9a588790^ and taking the text after
+  "SR"): READ/WRITE in every form - full or abbreviated, +<length> or
+  <end>, a hex or W-Z bank or none (pseudo); LOAD forgets every bank; DATA,
+  ROM, SAVE change nothing; an abbreviation two names start, or a READ/WRITE
+  it cannot read, is lost track; other ROMs' SR... commands are ignored.
+- Each report is whole VDU 23s, because the Pi's VDU queue frames commands
+  by length (vdu_fiq_put, and the copy cursor's insertion): VDU
+  23,0,&FC,type,ACCCON and the payload's first 5 bytes, then VDU 23,0,&FD
+  and the next 7, as many as it takes; the last one's rest is whatever
+  follows.  Types: 1 *SR text (to its CR), 2 OSBYTE (A, X), 3 Tube, 10
+  OSWORD &42 block - a binary type is its length.  The Tube flag is no
+  longer in every report: helper 2 (page 51) sends type 3 once per run, its
+  payload the byte OSBYTE 234 reads (&27A), through the hooks' own
+  sh_report.  An OSBYTE report is 1 VDU 23 (was 4), OSWORD &42 2 (was 12),
+  `*SRREAD 3000 +10 8000 4` 4.
+- A report made inside a *SR command would move the CLI hook's sh_src; MOS
+  3.20 makes none (MEASURED: *SRREAD does not go through WORDV) and 3.50
+  none by its source (sram_utils.s65).
+- Helper pages: 48 the image and its copy loop, 49 the relocation and the
+  vectors, 50 soft BREAK / again / messages, 51 the state, the MODE and the
+  redirector (page 49 had no room for the Tube report: split).  The just-
+  put-in flag crosses from 49 to 51 in C.  HELPER_PAGES 52.  The signature
+  helper 2 finds the hooks by is their first three bytes (CMP #112, BCC).
+
+Tests: src/tests/shadowhooks (one image, 19 relocations), h1-h7 re-recorded
+from the new hooks with screens byte-identical, h8_sr_forms new (<end>
+form, *SRW., lower case after spaces and `*`s), s* and w* streams converted
+to the new reports with screens byte-identical when re-recorded from the
+Master ROM (tools/bbcscreen_golden.py, which now also replays *SR text),
+mirror unit checks for the text.  Controls: the Pi ignoring text reports
+fails h1, h6, h8; ignoring &FD packets fails h1, h6-h8, w1-w5.  Hardware,
+the hooks alone (2026-12-05, Master OS 3.20, k0-folder Pi, /vdulog): every
+report whole VDU 23s as above; control with the old hooks gave the old
+one-byte-per-VDU-23 format.  Then the whole of it (2026-12-05, Zero W +
+Master OS 3.20, no Tube, kernel V1.42-2-gc5996be-dirty.59017509 by
+kernel.now, this 6502code.bin): CTRL-BREAK installs at OSHWM &E00, PAGE
+&F00, WRCHV &FCA0; the Tube report then OSBYTE 114 x2, the MODE, 112, 113
+in /vdulog.  In shadow MODE 1, a screen saved by `*SRW. 3000 7000 8000 4`
+and restored by ` *srread 3000 7000 8000 4` shows the saved screen on HDMI;
+control, the V1.42-1 build with the two-page hooks: the same commands leave
+OVERDRAWN on HDMI (its +<length> form restores, so the copy itself works).
+The +<length> form restores on the new build too; *FX113,1/2 switch the
+screen on show; a soft BREAK reuses the page (PAGE &F00 kept) and puts the
+hooks and redirector back.  Found on the way: page 51 first JSRed into
+sh_report with its pushes under the return address, so sh_report's RTS went
+astray (MEASURED: the Tube report, then nothing; the Master came up at the
+* prompt) - it now JSRs a routine that pushes and JMPs.
 
 ## As built (2026-11-24)
 

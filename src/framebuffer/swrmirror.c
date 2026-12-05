@@ -135,6 +135,128 @@ void swr_mirror_lost(void)
 }
 
 // ==========================================================================
+// *SR commands
+// ==========================================================================
+
+/* MOS 3.20's names, after their "SR"; an abbreviation (letters then '.')
+   that starts two of them is one the Pi cannot tell (SR_LOST); a name that
+   is none of them is another ROM's command (SR_OTHER).  Names are matched
+   without regard to case (MEASURED). */
+enum { SR_DATA, SR_LOAD, SR_READ, SR_ROM, SR_SAVE, SR_WRITE, SR_NONE, SR_OTHER = SR_NONE, SR_LOST };
+static const char *const sr_names[] = { "DATA", "LOAD", "READ", "ROM", "SAVE", "WRITE" };
+
+static int upper(int c)
+{
+   return (c >= 'a' && c <= 'z') ? c - 32 : c;
+}
+
+static int sr_command(const uint8_t **pp, const uint8_t *end)
+{
+   const uint8_t *p = *pp;
+   char word[8];
+   size_t n = 0;
+   while (p < end && upper(*p) >= 'A' && upper(*p) <= 'Z') {
+      if (n == sizeof word)
+         return SR_OTHER;
+      word[n++] = (char)upper(*p++);
+   }
+   const bool abbrev = p < end && *p == '.';
+   if (abbrev)
+      p++;
+   int found = SR_NONE;
+   for (int i = 0; i < SR_NONE; i++) {
+      const size_t len = strlen(sr_names[i]);
+      if (abbrev ? (n <= len && memcmp(word, sr_names[i], n) == 0)
+                 : (n == len && memcmp(word, sr_names[i], n) == 0)) {
+         if (found != SR_NONE)
+            return SR_LOST;                /* two match: which ran is unknown */
+         found = i;
+      }
+   }
+   *pp = p;
+   return found;
+}
+
+static void skip_spaces(const uint8_t **pp, const uint8_t *end)
+{
+   while (*pp < end && **pp == ' ')
+      (*pp)++;
+}
+
+/* A hex number, as the MOS reads them (no '&': MEASURED) */
+static bool hex(const uint8_t **pp, const uint8_t *end, uint32_t *v)
+{
+   skip_spaces(pp, end);
+   const uint8_t *p = *pp;
+   uint32_t x = 0;
+   int digits = 0;
+   while (p < end && digits < 8) {
+      const int c = upper(*p);
+      if (c >= '0' && c <= '9')
+         x = (x << 4) | (uint32_t)(c - '0');
+      else if (c >= 'A' && c <= 'F')
+         x = (x << 4) | (uint32_t)(c - 'A' + 10);
+      else
+         break;
+      p++;
+      digits++;
+   }
+   *pp = p;
+   *v = x;
+   return digits > 0;
+}
+
+void swr_mirror_cli(screen_mode_t *screen, const uint8_t *text, size_t len, uint8_t acccon, bool tube)
+{
+   const uint8_t *p = text, *end = text + len;
+   for (const uint8_t *q = text; q < end; q++)
+      if (*q == '\r') { end = q; break; }
+   const int cmd = sr_command(&p, end);
+   switch (cmd) {
+   case SR_DATA:
+   case SR_ROM:
+   case SR_SAVE:
+      return;                               /* change no RAM */
+   case SR_LOAD:
+      forget_all();                         /* from a file */
+      return;
+   case SR_READ:
+   case SR_WRITE:
+      break;
+   case SR_OTHER:
+      return;                               /* another ROM's command */
+   default:
+      swr_mirror_lost();
+      return;
+   }
+   /* <start> (<end> | +<length>) <sideways start> [<bank>] */
+   uint32_t start, stop, sw, bank;
+   if (!hex(&p, end, &start)) { swr_mirror_lost(); return; }
+   skip_spaces(&p, end);
+   const bool plus = p < end && *p == '+';
+   if (plus)
+      p++;
+   if (!hex(&p, end, &stop) || !hex(&p, end, &sw)) { swr_mirror_lost(); return; }
+   const uint32_t n = plus ? stop : stop - start;   /* the end is exclusive (MEASURED) */
+   const bool io = host_is_io(start, tube);
+   const int which = (acccon & SWR_ACCCON_X) ? 1 : 0;
+   skip_spaces(&p, end);
+   if (p < end && upper(*p) >= 'W' && upper(*p) <= 'Z') {
+      bank = (uint32_t)(upper(*p) - 'W' + 4);       /* W-Z: banks 4-7 (MEASURED) */
+   } else if (!hex(&p, end, &bank)) {
+      pseudo_copy(screen, start, io, which, cmd == SR_WRITE, sw, n);   /* no bank */
+      return;
+   } else if (bank >= SWR_BANKS) {
+      swr_mirror_lost();                            /* not measured: assume the worst */
+      return;
+   }
+   if (cmd == SR_WRITE)
+      host_to_swr(screen, start, io, which, bank, sw, n);
+   else
+      swr_to_host(screen, start, io, which, bank, sw, n);
+}
+
+// ==========================================================================
 // OSWORD &42
 // ==========================================================================
 

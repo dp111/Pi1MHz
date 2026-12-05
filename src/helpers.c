@@ -19,7 +19,7 @@
 #include "ramprobe.h"
 #include "settings_helper.h"
 
-/* One 256-byte page per helper entry point, 0..52 - the page the Beeb runs
+/* One 256-byte page per helper entry point, 0..51 - the page the Beeb runs
    when it asks for helper n.  It is exactly as many pages as 6502code.bin
    carries, so the bank select below rejects a helper number that has no
    page rather than running whatever follows.  1 is the status page and
@@ -29,9 +29,9 @@
    19 the serial redirector, 20 the telnet daemon, 21 VFS, 22 and 23 the RAM probe
    (ramprobe.c), and 25-30 are left free for future helpers, answering with a
    bare return until one is written.  46 is the explorer's transfer page
-   template, 47 the second half of every ROM loader (swrinstall), and 48-52
+   template, 47 the second half of every ROM loader (swrinstall), and 48-51
    the pages helper 2 runs on (6502code.asm, SH_PG_*). */
-#define HELPER_PAGES 53u
+#define HELPER_PAGES 52u
 
 /* Helpers 19 and 20 hook the vectors into the serial stub (19 for the modem,
    20 for the telnet daemon); the LDY # at &FD06 of each carries the stub's FRED

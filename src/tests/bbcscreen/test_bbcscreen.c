@@ -144,6 +144,27 @@ static void mirror_unit(void)
    OSW(1, 0x3000, 0x10, 4, 0x8000);
    OSW(0, 0x3000, 0xFFFF, 4, 0x8000);
    CHECK(swr_mirror_stale() < 0x8000u, "a huge length stops at the bank's end (%u stale)", swr_mirror_stale());
+   /* *SR commands, as the CLI hook sends them: the text after the "SR" */
+#define CLI(t) swr_mirror_cli(s, (const uint8_t *)(t), sizeof (t) - 1u, 0, false)
+   swr_mirror_reset();
+   CLI("WRITE 3000 3010 8000 9\r");
+   CLI("read 3000 +10 8000 9\r");
+   CHECK(swr_mirror_stale() == 0, "*SRWRITE <end> then *SRREAD +<length>, any case: none stale (%u)", swr_mirror_stale());
+   CLI("R. 3000 +10 8000 9\r");
+   CHECK(swr_mirror_stale() == 1, "*SRR. could be READ or ROM: lost track (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("W. 3000 +10 8000 9\r");
+   CLI("DATA 9\r");
+   CLI("READ 3000 +10 8000 9\r");
+   CHECK(swr_mirror_stale() == 0, "*SRW. is WRITE only; *SRDATA changes nothing: none stale (%u)", swr_mirror_stale());
+   CLI("LOAD F 8000 9\r");
+   CLI("READ 3000 +10 8000 9\r");
+   CHECK(swr_mirror_stale() == 16, "*SRLOAD: the bank is unknown (%u)", swr_mirror_stale());
+   swr_mirror_reset();
+   CLI("FOO 3000\r");
+   CLI("READ 3000\r");
+   CHECK(swr_mirror_stale() == 1, "another ROM's *SRFOO ignored; a READ the Pi cannot read: lost (%u)", swr_mirror_stale());
+#undef CLI
 #undef OSW
 }
 

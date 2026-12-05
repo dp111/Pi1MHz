@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Record end-to-end golden cases for src/tests/bbcscreen from helper 2's own hooks.
 
-The hook pages (6502code/shadowhooks.asm and the *SR parser above it,
-shadowsr.asm, built with SHADOW_TEST=1 so each byte
-for the Pi goes to a capture routine instead of the Pi's port) runs on
+Helper 2's hooks (6502code/shadowhooks.asm, built with SHADOW_TEST=1 so each
+byte for the Pi goes to a capture routine instead of the Pi's port) run on
 Beebium's Master 128 (MOS 3.20) with BYTEV, WORDV and CLIV hooked as helper 2
 hooks them, and WRCHV hooked into the same capture, as the redirector sends
 every OSWRCH byte to the Pi.  A BASIC program then draws, switches screens and
@@ -27,16 +26,14 @@ BASICTOOL = os.environ.get("BASICTOOL", "/mnt/c/Archlinux/basictool/basictool")
 BEEBASM = os.environ.get("BEEBASM", os.path.join(ROOT, "..", "beebasm", "beebasm"))
 BASE = {0: 0x3000, 1: 0x3000, 2: 0x3000, 3: 0x4000, 4: 0x5800, 5: 0x5800, 6: 0x6000}
 CAP, CAP_END = 0x1500, 0x2F00          # the capture, below HIMEM's &3000... and above the images
-IMG_PAGE = 0x13                        # the hooks' page, the parser's above: BASIC's HIMEM goes below
+IMG_PAGE = 0x13                        # the hooks' page: BASIC's HIMEM goes below
 
 ASM = r'''
 newoswrch = &FCA0
 SHADOW_TEST = 1
 IMG_BASE = &%02X05
 INCLUDE "%s"
-INCLUDE "%s"
 SAVE "img.bin", sh_start, sh_end
-SAVE "img2.bin", sr_start, sr_end
 PRINT "chain", ~sh_chain_cli, ~sh_chain_byte, ~sh_chain_word
 PRINT "entries", ~sh_cli, ~sh_byte, ~sh_word
 ORG &0A00
@@ -65,8 +62,7 @@ ORG &0A00
     JMP &FFFF
 SAVE "cap.bin", cap, P%%
 PRINT "labels", ~capst, ~wrold, ~wrch
-''' % (IMG_PAGE, os.path.join(ROOT, "6502code", "shadowhooks.asm"), os.path.join(ROOT, "6502code", "shadowsr.asm"),
-   CAP_END >> 8, CAP)
+''' % (IMG_PAGE, os.path.join(ROOT, "6502code", "shadowhooks.asm"), CAP_END >> 8, CAP)
 
 CASES = {
  # draw both screens, switch them, save the shadow one to SWR, overdraw it,
@@ -136,6 +132,22 @@ CASES = {
 50 FOR I%=1 TO 40:PRINT "MAIN LINE ";I%:NEXT
 60 *FX113,2
 70 REPEAT UNTIL FALSE
+''',
+ # the *SR forms the Pi reads from the text: the <end> form (exclusive), an
+ # abbreviation only one name starts, lower case, spaces and *s before it
+ "h8_sr_forms": r'''
+10 VDU 22,129
+20 GCOL0,1:MOVE 0,0:DRAW 1279,1023:PRINT TAB(3,3)"SHADOW BEFORE";TAB(0,31)"LAST ROW"
+30 *FX108,1
+40 *SRW. 3000 7000 8000 4
+50 *SRWRITE 7000 8000 8000 5
+60 *FX108,0
+70 CLS:PRINT "OVERDRAWN":GCOL0,2:MOVE 0,1023:DRAW 1279,0
+80 *FX108,1
+90 OSCLI "  **srread 3000 7000 8000 4"
+100 *SRREAD 7000 +1000 8000 5
+110 *FX108,0
+120 REPEAT UNTIL FALSE
 ''',
  # Domesday's message box (kernel G421/G464, from the disassembly): with
  # shadow on show, save its first &500 bytes to SWR pseudo-address 0 under
@@ -209,8 +221,7 @@ def record(name, prog, img, cap, chain, labels):
         b.run_for_emulated_seconds(3)
         bus = b.memory.address.bus
         m = b.memory.region("main_ram")
-        bus.write(IMG_PAGE * 256 + 5, img[0])
-        bus.write((IMG_PAGE + 1) * 256 + 5, img[1])
+        bus.write(IMG_PAGE * 256 + 5, img)
         bus.write(0x0A00, cap)
         bus.write(b.basic.get_page() * 256, tok)
         b.basic.type_and_enter("OLD")
@@ -257,7 +268,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "t.asm"), "w").write(ASM)
         out = subprocess.run([BEEBASM, "-i", "t.asm"], cwd=d, capture_output=True, text=True, check=True).stdout
-        img = (open(os.path.join(d, "img.bin"), "rb").read(), open(os.path.join(d, "img2.bin"), "rb").read())
+        img = open(os.path.join(d, "img.bin"), "rb").read()
         cap = open(os.path.join(d, "cap.bin"), "rb").read()
     chain = entries = labels = None
     for line in out.splitlines():          # e.g. "chain&13AC &1328 &1348"

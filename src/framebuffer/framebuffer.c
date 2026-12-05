@@ -124,17 +124,18 @@ static volatile uint8_t flash_space_time = 25;
 #define VDU_QSIZE 8192
 // VDU 23,0,<this>: the copy cursor report (edit_cursor_emit), not a CRTC register
 #define EDIT_CURSOR_REG 0xFFu
-// VDU 23,0,<this>,b,0,0,0,0,0,0: a byte of one of helper 2's reports
-// (shadow_report, 6502code/shadowhooks.asm) - its first byte, the type, with
-// SHADOW_REPORT_START, the rest with SHADOW_REPORT_NEXT.  Not CRTC registers.
+// VDU 23,0,<this>,...: helper 2's reports (shadow_report,
+// 6502code/shadowhooks.asm), whole VDU 23s - SHADOW_REPORT_START,type,ACCCON
+// and the payload's first 5 bytes, then SHADOW_REPORT_NEXT and its next 7, as
+// many as it takes.  Not CRTC registers.
 #define SHADOW_REPORT_START 0xFCu
 #define SHADOW_REPORT_NEXT  0xFDu
-// A report: its type (bit 7 set: a Tube is on), ACCCON, then an OSWORD &42
-// block (from OSWORD &42 itself, or *SRREAD / *SRWRITE, which the hooks read
-// into one), or an OSBYTE's A and X
-#define SHADOW_REP_OSW42  2u
-#define SHADOW_REP_OSBYTE 3u
-#define SHADOW_REP_TUBE   0x80u
+// The types, and the payloads: a binary one's type is its length
+#define SHADOW_REP_CLI    1u    // a *SR command's text after the "SR", to its CR
+#define SHADOW_REP_OSBYTE 2u    // an OSBYTE's A and X
+#define SHADOW_REP_TUBE   3u    // helper 2's: OSBYTE 234's byte (non-zero: a Tube), 1 used
+#define SHADOW_REP_OSW42  10u   // an OSWORD &42 block
+#define SHADOW_REP_CLI_MAX 126u // a longer command is one the Pi cannot follow
 // The copy cursor stubs (fb_edit_cursor_init): offsets from their base
 #define EDIT_REMV_OFF 0x00u   // the REMV stub: JMP (idle) or CMP (reporting) old REMV
 #define EDIT_INSV_OFF 0x1Au   // the INSV stub: a keyboard-buffer key arms the REMV stub
@@ -1005,15 +1006,21 @@ static void shadow_osbyte(uint8_t a, uint8_t x) {
 
 // A report is done: to the mirror, or the state.  The cursor is no part of
 // the screen's bytes, so it comes off around them.
-static void shadow_report_done(const uint8_t *rep) {
+static void shadow_report_done(uint8_t type, uint8_t acccon, const uint8_t *pay, unsigned len) {
+   static bool tube;              // helper 2 says, each time it runs
    int tmp = disable_cursors();
-   const bool tube = (rep[0] & SHADOW_REP_TUBE) != 0;
-   switch (rep[0] & (uint8_t)~SHADOW_REP_TUBE) {
+   switch (type) {
+   case SHADOW_REP_CLI:
+      swr_mirror_cli(screen, pay, len, acccon, tube);
+      break;
    case SHADOW_REP_OSW42:
-      swr_mirror_osword42(screen, rep + 2, rep[1], tube);
+      swr_mirror_osword42(screen, pay, acccon, tube);
       break;
    case SHADOW_REP_OSBYTE:
-      shadow_osbyte(rep[2], rep[3]);
+      shadow_osbyte(pay[0], pay[1]);
+      break;
+   case SHADOW_REP_TUBE:
+      tube = pay[0] != 0u;
       break;
    }
    if (tmp) {
@@ -1021,29 +1028,48 @@ static void shadow_report_done(const uint8_t *rep) {
    }
 }
 
-// VDU 23,0,SHADOW_REPORT_START/NEXT,b: helper 2's reports, a byte at a time, in
-// the VDU queue so in order with the drawing around them.  Each type has its
-// length.  A copy cut short - a new report before it was done - is one the
-// mirror cannot follow, so it is told it lost track.
-static void shadow_report(uint8_t reg, uint8_t b) {
-   static uint8_t rep[12];
+// VDU 23,0,SHADOW_REPORT_START/NEXT,...: helper 2's reports, in the VDU queue
+// so in order with the drawing around them.  A binary report ends at its
+// type's length, a command at its CR; the rest of the last VDU 23 is not the
+// report's.  A copy cut short - a new report before it was done, or a command
+// longer than the Pi keeps - is one the mirror cannot follow, so it is told it
+// lost track.
+static void shadow_report(const uint8_t *buf) {
+   static uint8_t pay[SHADOW_REP_CLI_MAX];
    static unsigned len, need;     // need 0: no report under way
-   static uint8_t type;
-   if (reg == SHADOW_REPORT_START) {
-      if (need != 0u && type == SHADOW_REP_OSW42)
+   static uint8_t type, acccon;
+   const uint8_t *b = buf + 2;    // after the 0 and the register
+   unsigned n = 7;
+   if (buf[1] == SHADOW_REPORT_START) {
+      if (need != 0u && (type == SHADOW_REP_CLI || type == SHADOW_REP_OSW42))
          swr_mirror_lost();
+      type = b[0];
+      acccon = b[1];
+      b += 2;
+      n = 5;
       len = 0;
-      type = b & (uint8_t)~SHADOW_REP_TUBE;
-      need = type == SHADOW_REP_OSW42 ? 12u : type == SHADOW_REP_OSBYTE ? 4u : 0u;
+      need = type == SHADOW_REP_CLI ? sizeof pay
+           : (type == SHADOW_REP_OSBYTE || type == SHADOW_REP_TUBE || type == SHADOW_REP_OSW42) ? type : 0u;
       if (need == 0u)
          return;                   // not a report this knows
    } else if (need == 0u) {
       return;                      // the rest of one it did not start
    }
-   rep[len++] = b;
-   if (len == need) {
-      need = 0;
-      shadow_report_done(rep);
+   for (unsigned i = 0; i < n; i++) {
+      pay[len++] = b[i];
+      if (type == SHADOW_REP_CLI && b[i] == 13u) {
+         need = 0;
+         shadow_report_done(type, acccon, pay, len);
+         return;
+      }
+      if (len == need) {
+         need = 0;
+         if (type == SHADOW_REP_CLI)
+            swr_mirror_lost();     // no CR in what the Pi keeps
+         else
+            shadow_report_done(type, acccon, pay, len);
+         return;
+      }
    }
 }
 
@@ -1056,7 +1082,7 @@ static void vdu23_0(const uint8_t *buf) {
       break;
    case SHADOW_REPORT_START:
    case SHADOW_REPORT_NEXT:
-      shadow_report(buf[1], buf[2]);
+      shadow_report(buf);
       break;
    case 10:
    case 11:
