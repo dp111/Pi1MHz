@@ -1,5 +1,5 @@
 Sections:
-00: "org0001:0" (0-15A)
+00: "org0001:0" (0-1B4)
 
 
 Source: "Pi1MHzvc.s"
@@ -27,14 +27,14 @@ Source: "Pi1MHzvc.s"
                             	    22: #  r4 - debug output control
                             	    23: #  r5 - debug pin mask (0 = no debug  xx= debug pin e.g 1<<21)
                             	    24: #  r6 - GPFSEL0 constant
-                            	    25: #  r7 -
+                            	    25: #  r7 - temp: address word index of the latest sample
                             	    26: #  r8 - temp
                             	    27: #  r9 -
                             	    28: # r10 -
                             	    29: # r11 -
                             	    30: # r12 - GPIO pins value
                             	    31: # r13 - pointer to doorbell register
-                            	    32: # r14 -
+                            	    32: # r14 - word index of the window word loaded into r8
                             	    33: # r15 -
                             	    34: 
                             	    35: # GPIO registers
@@ -92,7 +92,7 @@ Source: "Pi1MHzvc.s"
 00:00000010 0A60            	    87:    mov    r10, 0                 # post ring: first tag is 0 (the ARM starts at sequence 0)
 00:00000012 0B60            	    88:    mov    r11, 0                 # ... first slot (the base is r1, from the ARM)
 00:00000014 026A            	    89:    cmp    r2, 0
-00:00000016 00914D00        	    90:    bne    use_nOE
+00:00000016 00916500        	    90:    bne    use_nOE
 00:0000001A 031F            	    91:    BEQ    Poll_loop
                             	    92: 
                             	    93: # poll for nPCFC or nPCFD being low
@@ -110,7 +110,7 @@ Source: "Pi1MHzvc.s"
                             	   105:    # st     r5, GPSET0_offset(r6)  # Debug pin
                             	   106: 
 00:0000002A BC6D            	   107:    btst   r12, CLK
-00:0000002C 0A18            	   108:    beq    waitforclkhigh
+00:0000002C 0818            	   108:    beq    waitforclkhigh
                             	   109: 
                             	   110: waitforclklow:                   # wait for extra half cycle to end
 00:0000002E 6C2D            	   111:    ld     r12, GPLEV0_offset(r6)
@@ -121,182 +121,222 @@ Source: "Pi1MHzvc.s"
 00:00000038 BC6D            	   116:    btst   r12, CLK
 00:0000003A FA18            	   117:    bne    waitforclklow
                             	   118: 
-                            	   119: .balignw 16,1 # Align with nops
-                            	   120: waitforclkhigh:
-                            	   121: waitforclkhighloop:
-00:00000040 48C35167        	   122:    LSR    r8, r12,ADDRBUS_SHIFT+1
-00:00000044 6C2D            	   123:    ld     r12, GPLEV0_offset(r6)
-00:00000046 886E            	   124:    extu   r8, ADDRESSBUS_WIDTH-1   # bmask Isolate address bus
-00:00000048 08A00807        	   125:    ld     r8, (r0,r8)            # get byte to write out
-                            	   126: 
-00:0000004C BC6D            	   127:    btst   r12, CLK
-00:0000004E 7918            	   128:    beq    waitforclkhighloop
-                            	   129: 
-                            	   130: # seen rising edge of CLK
-                            	   131: # so address bus has now been setup
-                            	   132: 
-00:00000050 8C6D            	   133:    btst   r12, nPCFC
-00:00000052 8CC1D960        	   134:    btstne r12, nPCFD
-00:00000056 E518            	   135:    bne    Poll_loop
-                            	   136: 
-                            	   137: # check if we are in a read or write cycle
-                            	   138: # we do this here while the read above is stalling
-                            	   139: 
-00:00000058 AC6C            	   140:    btst   r12, RnW
-                            	   141:   # lsl    r8, DATASHIFT
-00:0000005A 1B18            	   142:    beq    writecycle
-                            	   143: 
-00:0000005C 0C6D            	   144:    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
-00:0000005E 48C3CE40        	   145:    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
-00:00000062 88C34240        	   146:    lsleq  r8, DATASHIFT          # low 16 bits with databus shift
-                            	   147: 
-                            	   148:   # btst   r8, OUTPUTBIT
-00:00000066 A86E            	   149:    extu   r8, DATABUS_WIDTH + DATASHIFT      # bmask isolate the databus NB lower bit are already zero form above
-                            	   150: 
-00:00000068 6837            	   151:    st     r8, GPSET0_offset(r6)  # set up databus
-00:0000006A 6330            	   152:    st     r3, GPFSEL0_offset(r6) # set databus to output
-00:0000006C BC6F            	   153:    extu   r12, 27                # post: drop GPIO 27-31 ...
-00:0000006E AC4D            	   154:    or     r12, r10               # ... tag it ...
-00:00000070 2CA00B0F        	   155:    st     r12, (r1, r11)        # ... store the entry (rb scaled by 4, as ld r8,(r0,r8) above) ...
-00:00000074 DC09            	   156:    st     r12, (r13)             # ... ring the doorbell
-00:00000076 4AE800000008    	   157:    add    r10, TAG_STEP          # next tag (wraps through bit 31)
-00:0000007C 1B62            	   158:    add    r11, 1
-00:0000007E 3B6E            	   159:    extu   r11, 3                 # next slot, 0..7
-                            	   160: 
-                            	   161: waitforclklow2loop:
-00:00000080 6C2D            	   162:    ld     r12, GPLEV0_offset(r6)
-00:00000082 BC6D            	   163:    btst   r12, CLK
-00:00000084 FE18            	   164:    bne    waitforclklow2loop
-                            	   165: 
-00:00000086 6430            	   166:    st     r4, GPFSEL0_offset(r6) # data bus to inputs except debug
-00:00000088 683A            	   167:    st     r8, GPCLR0_offset(r6)  # clear databus low
-                            	   168: 
-00:0000008A 4B1F            	   169:    b      Poll_loop
+                            	   119: # Load the window word ONCE per address, in the low phase.  A window load takes
+                            	   120: # ~52 ns, up to ~235 ns while the ARM writes the window, and a GPLEV load issued
+                            	   121: # after it waits for it; loading on every pass delayed both the rise detection
+                            	   122: # and the data (BREAK/rb4 failures on the 1MHz bus).  AN003: the address is valid
+                            	   123: # >= 300 ns and the select >= 250 ns before 1MHzE rises, but not necessarily in
+                            	   124: # that order, so the address is re-sampled on every pass and the word reloaded
+                            	   125: # if it moved; the high sample is checked once more below.
+                            	   126: waitforclkhigh:
+00:0000003C 4EC35167        	   127:    lsr    r14, r12, ADDRBUS_SHIFT+1
+00:00000040 8E6E            	   128:    extu   r14, ADDRESSBUS_WIDTH-1  # word index of the loaded word
+00:00000042 08A00E07        	   129:    ld     r8, (r0,r14)            # get byte to write out
+                            	   130: .balignw 16,1 # Align with nops
+                            	   131: waitforclkhighloop:
+00:00000050 6C2D            	   132:    ld     r12, GPLEV0_offset(r6)
+00:00000052 BC6D            	   133:    btst   r12, CLK
+00:00000054 8A18            	   134:    bne    seenclkhigh
+00:00000056 47C35167        	   135:    lsr    r7, r12, ADDRBUS_SHIFT+1
+00:0000005A 876E            	   136:    extu   r7, ADDRESSBUS_WIDTH-1
+00:0000005C E74A            	   137:    cmp    r7, r14
+00:0000005E 7918            	   138:    beq    waitforclkhighloop
+00:00000060 7E40            	   139:    mov    r14, r7                # the address moved: load the new word
+00:00000062 08A00E07        	   140:    ld     r8, (r0,r14)
+00:00000066 751F            	   141:    b      waitforclkhighloop
+                            	   142: 
+                            	   143: # seen rising edge of CLK
+                            	   144: # so address bus has now been setup
+                            	   145: seenclkhigh:
+00:00000068 8C6D            	   146:    btst   r12, nPCFC
+00:0000006A 8CC1D960        	   147:    btstne r12, nPCFD
+00:0000006E D918            	   148:    bne    Poll_loop
+                            	   149: 
+                            	   150: # check if we are in a read or write cycle
+                            	   151: # we do this here while the read above is stalling
+                            	   152: 
+00:00000070 AC6C            	   153:    btst   r12, RnW
+                            	   154:   # lsl    r8, DATASHIFT
+00:00000072 2718            	   155:    beq    writecycle
+                            	   156: 
+00:00000074 47C35167        	   157:    lsr    r7, r12, ADDRBUS_SHIFT+1  # the address at the rise is the valid one
+00:00000078 876E            	   158:    extu   r7, ADDRESSBUS_WIDTH-1
+00:0000007A E74A            	   159:    cmp    r7, r14
+00:0000007C 0318            	   160:    beq    havebyte
+00:0000007E 08A00707        	   161:    ld     r8, (r0,r7)            # late (out of spec), but the right byte
+                            	   162: havebyte:
+                            	   163: 
+00:00000082 0C6D            	   164:    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
+00:00000084 48C3CE40        	   165:    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
+00:00000088 88C34240        	   166:    lsleq  r8, DATASHIFT          # low 16 bits with databus shift
+                            	   167: 
+                            	   168:   # btst   r8, OUTPUTBIT
+00:0000008C A86E            	   169:    extu   r8, DATABUS_WIDTH + DATASHIFT      # bmask isolate the databus NB lower bit are already zero form above
                             	   170: 
-                            	   171: .balignw 16,1 # Align with nops
-                            	   172: writecycle:
-                            	   173: waitforclkloww2:
-00:00000090 C840            	   174:    mov    r8,r12
-00:00000092 6C2D            	   175:    ld     r12, GPLEV0_offset(r6)
-00:00000094 BC6D            	   176:    btst   r12, CLK
-00:00000096 FD18            	   177:    bne    waitforclkloww2
-                            	   178: 
-00:00000098 B86F            	   179:    extu   r8, 27                 # post: drop GPIO 27-31, tag, store, ring (see the read path)
-00:0000009A A84D            	   180:    or     r8, r10
-00:0000009C 28A00B0F        	   181:    st     r8, (r1, r11)
-00:000000A0 D809            	   182:    st     r8, (r13)              # ring doorbell
-00:000000A2 4AE800000008    	   183:    add    r10, TAG_STEP
-00:000000A8 1B62            	   184:    add    r11, 1
-00:000000AA 3B6E            	   185:    extu   r11, 3
-00:000000AC 7F9EBAFF        	   186:    b      Poll_loop
-                            	   187: 
+00:0000008E 6837            	   171:    st     r8, GPSET0_offset(r6)  # set up databus
+00:00000090 6330            	   172:    st     r3, GPFSEL0_offset(r6) # set databus to output
+00:00000092 BC6F            	   173:    extu   r12, 27                # post: drop GPIO 27-31 ...
+00:00000094 AC4D            	   174:    or     r12, r10               # ... tag it ...
+00:00000096 2CA00B0F        	   175:    st     r12, (r1, r11)        # ... store the entry (rb scaled by 4, as ld r8,(r0,r8) above) ...
+00:0000009A DC09            	   176:    st     r12, (r13)             # ... ring the doorbell
+00:0000009C 4AE800000008    	   177:    add    r10, TAG_STEP          # next tag (wraps through bit 31)
+00:000000A2 1B62            	   178:    add    r11, 1
+00:000000A4 3B6E            	   179:    extu   r11, 3                 # next slot, 0..7
+                            	   180: 
+                            	   181: waitforclklow2loop:
+00:000000A6 6C2D            	   182:    ld     r12, GPLEV0_offset(r6)
+00:000000A8 BC6D            	   183:    btst   r12, CLK
+00:000000AA FE18            	   184:    bne    waitforclklow2loop
+                            	   185: 
+00:000000AC 6430            	   186:    st     r4, GPFSEL0_offset(r6) # data bus to inputs except debug
+00:000000AE 683A            	   187:    st     r8, GPCLR0_offset(r6)  # clear databus low
                             	   188: 
-                            	   189: #
-                            	   190: # Same as above but with nOE pin ( only for system without the screen enabled
-                            	   191: #
-                            	   192: use_nOE:
-00:000000B0 A960            	   193:    mov    r9, GPCLR0_offset>>2
-                            	   194: .balignw 16,1 # Align with nops
-                            	   195: 
-                            	   196: nOE_Poll_loop:
-00:000000C0 653A            	   197:    st     r5, GPCLR0_offset(r6)  # Turn off debug signal
+00:000000B0 7F9EB8FF        	   189:    b      Poll_loop
+                            	   190: 
+                            	   191: .balignw 16,1 # Align with nops
+                            	   192: writecycle:
+                            	   193: waitforclkloww2:
+00:000000C0 C840            	   194:    mov    r8,r12
+00:000000C2 6C2D            	   195:    ld     r12, GPLEV0_offset(r6)
+00:000000C4 BC6D            	   196:    btst   r12, CLK
+00:000000C6 FD18            	   197:    bne    waitforclkloww2
                             	   198: 
-                            	   199: nOE_Poll_access_low:
-00:000000C2 6C2D            	   200:    ld     r12, GPLEV0_offset(r6)  # loop until we see FRED or JIM low
-                            	   201: 
-00:000000C4 8C6D            	   202:    btst   r12, nPCFC
-00:000000C6 8CC1D960        	   203:    btstne r12, nPCFD
-00:000000CA FC18            	   204:    bne    nOE_Poll_access_low
-                            	   205: 
-00:000000CC 6537            	   206:    st     r5, GPSET0_offset(r6)  # Debug pin
+00:000000C8 B86F            	   199:    extu   r8, 27                 # post: drop GPIO 27-31, tag, store, ring (see the read path)
+00:000000CA A84D            	   200:    or     r8, r10
+00:000000CC 28A00B0F        	   201:    st     r8, (r1, r11)
+00:000000D0 D809            	   202:    st     r8, (r13)              # ring doorbell
+00:000000D2 4AE800000008    	   203:    add    r10, TAG_STEP
+00:000000D8 1B62            	   204:    add    r11, 1
+00:000000DA 3B6E            	   205:    extu   r11, 3
+00:000000DC 7F9EA2FF        	   206:    b      Poll_loop
                             	   207: 
-00:000000CE BC6D            	   208:    btst   r12, CLK
-00:000000D0 0818            	   209:    beq    nOE_waitforclkhigh
-                            	   210: 
-                            	   211: nOE_waitforclklow:                   # wait for extra half cycle to end
-00:000000D2 6C2D            	   212:    ld     r12, GPLEV0_offset(r6)
-00:000000D4 8C6D            	   213:    btst   r12, nPCFC
-00:000000D6 8CC1D960        	   214:    btstne r12, nPCFD
-00:000000DA F318            	   215:    bne    nOE_Poll_loop
-                            	   216: 
-00:000000DC BC6D            	   217:    btst   r12, CLK
-00:000000DE FA18            	   218:    bne    nOE_waitforclklow
-                            	   219: 
-                            	   220: .balignw 16,1 # Align with nops
-                            	   221: nOE_waitforclkhigh:
-                            	   222: nOE_waitforclkhighloop:
-00:000000E0 48C35167        	   223:    LSR    r8, r12,ADDRBUS_SHIFT+1
-00:000000E4 6C2D            	   224:    ld     r12, GPLEV0_offset(r6)
-00:000000E6 886E            	   225:    extu   r8, ADDRESSBUS_WIDTH-1   # bmask Isolate address bus
-00:000000E8 08A00807        	   226:    ld     r8, (r0,r8)            # get byte to write out
+                            	   208: 
+                            	   209: #
+                            	   210: # Same as above but with nOE pin ( only for system without the screen enabled
+                            	   211: #
+                            	   212: use_nOE:
+00:000000E0 A960            	   213:    mov    r9, GPCLR0_offset>>2
+                            	   214: .balignw 16,1 # Align with nops
+                            	   215: 
+                            	   216: nOE_Poll_loop:
+00:000000F0 653A            	   217:    st     r5, GPCLR0_offset(r6)  # Turn off debug signal
+                            	   218: 
+                            	   219: nOE_Poll_access_low:
+00:000000F2 6C2D            	   220:    ld     r12, GPLEV0_offset(r6)  # loop until we see FRED or JIM low
+                            	   221: 
+00:000000F4 8C6D            	   222:    btst   r12, nPCFC
+00:000000F6 8CC1D960        	   223:    btstne r12, nPCFD
+00:000000FA FC18            	   224:    bne    nOE_Poll_access_low
+                            	   225: 
+00:000000FC 6537            	   226:    st     r5, GPSET0_offset(r6)  # Debug pin
                             	   227: 
-00:000000EC BC6D            	   228:    btst   r12, CLK
-00:000000EE 7918            	   229:    beq    nOE_waitforclkhighloop
+00:000000FE BC6D            	   228:    btst   r12, CLK
+00:00000100 0818            	   229:    beq    nOE_waitforclkhigh
                             	   230: 
-                            	   231: # seen rising edge of CLK
-                            	   232: # so address bus has now been setup
-                            	   233: 
-00:000000F0 8C6D            	   234:    btst   r12, nPCFC
-00:000000F2 8CC1D960        	   235:    btstne r12, nPCFD
-00:000000F6 E518            	   236:    bne    nOE_Poll_loop
-                            	   237: 
-                            	   238: # check if we are in a read or write cycle
-                            	   239: # we do this here while the read above is stalling
-                            	   240: 
-00:000000F8 AC6C            	   241:    btst   r12, RnW
-                            	   242:    #lsl    r8, DATASHIFT
-00:000000FA 1E18            	   243:    beq    nOE_writecycle
-                            	   244: 
-00:000000FC 0C6D            	   245:    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
-00:000000FE 48C3CE40        	   246:    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
-00:00000102 88C34240        	   247:    lsleq  r8, DATASHIFT          # low 16 bits with databus shift
-                            	   248: 
-                            	   249: 
-00:00000106 F86C            	   250:    btst   r8, OUTPUTBIT
-00:00000108 A86E            	   251:    extu   r8, DATABUS_WIDTH + DATASHIFT      # bmask isolate the databus NB lower bit are already zero form above
-                            	   252: 
-00:0000010A 6837            	   253:    st    r8, GPSET0_offset(r6)  # set up databus
-00:0000010C 6330            	   254:    st    r3, GPFSEL0_offset(r6) # set databus to output
-00:0000010E 0318            	   255:    beq   bytenotwrittento
-00:00000110 22A00937        	   256:    st    r2,(r6,r9)             # set external output enable low ( only if it has been written to)
-                            	   257: bytenotwrittento:
-00:00000114 BC6F            	   258:    extu  r12, 27                # post: drop GPIO 27-31, tag, store, ring (see the first read path)
-00:00000116 AC4D            	   259:    or    r12, r10
-00:00000118 2CA00B0F        	   260:    st    r12, (r1, r11)
-00:0000011C DC09            	   261:    st    r12, (r13)             # ring doorbell
-00:0000011E 4AE800000008    	   262:    add   r10, TAG_STEP
-00:00000124 1B62            	   263:    add   r11, 1
-00:00000126 3B6E            	   264:    extu  r11, 3
-                            	   265: 
-                            	   266: .balignw 4,1 # Align with nops
-                            	   267: nOE_waitforclklow2loop:
-00:00000128 6C2D            	   268:    ld    r12, GPLEV0_offset(r6)
-00:0000012A BC6D            	   269:    btst  r12, CLK
-00:0000012C FE18            	   270:    bne   nOE_waitforclklow2loop
-                            	   271: 
-00:0000012E 6237            	   272:    st    r2, GPSET0_offset(r6)  # set external output enable high
-00:00000130 6430            	   273:    st    r4, GPFSEL0_offset(r6) # data bus to inputs except debug
-00:00000132 683A            	   274:    st    r8, GPCLR0_offset(r6)  # clear databus low
-                            	   275: 
-00:00000134 461F            	   276:    b      nOE_Poll_loop
+                            	   231: nOE_waitforclklow:                   # wait for extra half cycle to end
+00:00000102 6C2D            	   232:    ld     r12, GPLEV0_offset(r6)
+00:00000104 8C6D            	   233:    btst   r12, nPCFC
+00:00000106 8CC1D960        	   234:    btstne r12, nPCFD
+00:0000010A F318            	   235:    bne    nOE_Poll_loop
+                            	   236: 
+00:0000010C BC6D            	   237:    btst   r12, CLK
+00:0000010E FA18            	   238:    bne    nOE_waitforclklow
+                            	   239: 
+                            	   240: # Load the window word ONCE per address, in the low phase.  A window load takes
+                            	   241: # ~52 ns, up to ~235 ns while the ARM writes the window, and a GPLEV load issued
+                            	   242: # after it waits for it; loading on every pass delayed both the rise detection
+                            	   243: # and the data (BREAK/rb4 failures on the 1MHz bus).  AN003: the address is valid
+                            	   244: # >= 300 ns and the select >= 250 ns before 1MHzE rises, but not necessarily in
+                            	   245: # that order, so the address is re-sampled on every pass and the word reloaded
+                            	   246: # if it moved; the high sample is checked once more below.
+                            	   247: nOE_waitforclkhigh:
+00:00000110 4EC35167        	   248:    lsr    r14, r12, ADDRBUS_SHIFT+1
+00:00000114 8E6E            	   249:    extu   r14, ADDRESSBUS_WIDTH-1  # word index of the loaded word
+00:00000116 08A00E07        	   250:    ld     r8, (r0,r14)            # get byte to write out
+                            	   251: .balignw 16,1 # Align with nops
+                            	   252: nOE_waitforclkhighloop:
+00:00000120 6C2D            	   253:    ld     r12, GPLEV0_offset(r6)
+00:00000122 BC6D            	   254:    btst   r12, CLK
+00:00000124 8A18            	   255:    bne    nOE_seenclkhigh
+00:00000126 47C35167        	   256:    lsr    r7, r12, ADDRBUS_SHIFT+1
+00:0000012A 876E            	   257:    extu   r7, ADDRESSBUS_WIDTH-1
+00:0000012C E74A            	   258:    cmp    r7, r14
+00:0000012E 7918            	   259:    beq    nOE_waitforclkhighloop
+00:00000130 7E40            	   260:    mov    r14, r7                # the address moved: load the new word
+00:00000132 08A00E07        	   261:    ld     r8, (r0,r14)
+00:00000136 751F            	   262:    b      nOE_waitforclkhighloop
+                            	   263: 
+                            	   264: # seen rising edge of CLK
+                            	   265: # so address bus has now been setup
+                            	   266: nOE_seenclkhigh:
+00:00000138 8C6D            	   267:    btst   r12, nPCFC
+00:0000013A 8CC1D960        	   268:    btstne r12, nPCFD
+00:0000013E D918            	   269:    bne    nOE_Poll_loop
+                            	   270: 
+                            	   271: # check if we are in a read or write cycle
+                            	   272: # we do this here while the read above is stalling
+                            	   273: 
+00:00000140 AC6C            	   274:    btst   r12, RnW
+                            	   275:    #lsl    r8, DATASHIFT
+00:00000142 2718            	   276:    beq    nOE_writecycle
                             	   277: 
-                            	   278: nOE_writecycle:
-00:00000136 623A            	   279:    st     r2, GPCLR0_offset(r6)  # set external output enable low
-                            	   280: nOE_waitforclkloww2:
-00:00000138 C840            	   281:    mov    r8,r12
-00:0000013A 6C2D            	   282:    ld     r12, GPLEV0_offset(r6)
-00:0000013C BC6D            	   283:    btst   r12, CLK
-00:0000013E FD18            	   284:    bne    nOE_waitforclkloww2
-                            	   285: 
-00:00000140 B86F            	   286:    extu   r8, 27                 # post: drop GPIO 27-31, tag, store, ring (see the first read path)
-00:00000142 A84D            	   287:    or     r8, r10
-00:00000144 28A00B0F        	   288:    st     r8, (r1, r11)
-00:00000148 D809            	   289:    st     r8, (r13)              # ring doorbell
-00:0000014A 6237            	   290:    st     r2, GPSET0_offset(r6)  # set external output enable high
-00:0000014C 4AE800000008    	   291:    add    r10, TAG_STEP
-00:00000152 1B62            	   292:    add    r11, 1
-00:00000154 3B6E            	   293:    extu   r11, 3
-00:00000156 7F9EB5FF        	   294:    b      nOE_Poll_loop
+00:00000144 47C35167        	   278:    lsr    r7, r12, ADDRBUS_SHIFT+1  # the address at the rise is the valid one
+00:00000148 876E            	   279:    extu   r7, ADDRESSBUS_WIDTH-1
+00:0000014A E74A            	   280:    cmp    r7, r14
+00:0000014C 0318            	   281:    beq    nOE_havebyte
+00:0000014E 08A00707        	   282:    ld     r8, (r0,r7)            # late (out of spec), but the right byte
+                            	   283: nOE_havebyte:
+                            	   284: 
+00:00000152 0C6D            	   285:    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
+00:00000154 48C3CE40        	   286:    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
+00:00000158 88C34240        	   287:    lsleq  r8, DATASHIFT          # low 16 bits with databus shift
+                            	   288: 
+                            	   289: 
+00:0000015C F86C            	   290:    btst   r8, OUTPUTBIT
+00:0000015E A86E            	   291:    extu   r8, DATABUS_WIDTH + DATASHIFT      # bmask isolate the databus NB lower bit are already zero form above
+                            	   292: 
+00:00000160 6837            	   293:    st    r8, GPSET0_offset(r6)  # set up databus
+00:00000162 6330            	   294:    st    r3, GPFSEL0_offset(r6) # set databus to output
+00:00000164 0318            	   295:    beq   bytenotwrittento
+00:00000166 22A00937        	   296:    st    r2,(r6,r9)             # set external output enable low ( only if it has been written to)
+                            	   297: bytenotwrittento:
+00:0000016A BC6F            	   298:    extu  r12, 27                # post: drop GPIO 27-31, tag, store, ring (see the first read path)
+00:0000016C AC4D            	   299:    or    r12, r10
+00:0000016E 2CA00B0F        	   300:    st    r12, (r1, r11)
+00:00000172 DC09            	   301:    st    r12, (r13)             # ring doorbell
+00:00000174 4AE800000008    	   302:    add   r10, TAG_STEP
+00:0000017A 1B62            	   303:    add   r11, 1
+00:0000017C 3B6E            	   304:    extu  r11, 3
+                            	   305: 
+                            	   306: .balignw 4,1 # Align with nops
+                            	   307: nOE_waitforclklow2loop:
+00:00000180 6C2D            	   308:    ld    r12, GPLEV0_offset(r6)
+00:00000182 BC6D            	   309:    btst  r12, CLK
+00:00000184 FE18            	   310:    bne   nOE_waitforclklow2loop
+                            	   311: 
+00:00000186 6237            	   312:    st    r2, GPSET0_offset(r6)  # set external output enable high
+00:00000188 6430            	   313:    st    r4, GPFSEL0_offset(r6) # data bus to inputs except debug
+00:0000018A 683A            	   314:    st    r8, GPCLR0_offset(r6)  # clear databus low
+                            	   315: 
+00:0000018C 7F9EB2FF        	   316:    b      nOE_Poll_loop
+                            	   317: 
+                            	   318: nOE_writecycle:
+00:00000190 623A            	   319:    st     r2, GPCLR0_offset(r6)  # set external output enable low
+                            	   320: nOE_waitforclkloww2:
+00:00000192 C840            	   321:    mov    r8,r12
+00:00000194 6C2D            	   322:    ld     r12, GPLEV0_offset(r6)
+00:00000196 BC6D            	   323:    btst   r12, CLK
+00:00000198 FD18            	   324:    bne    nOE_waitforclkloww2
+                            	   325: 
+00:0000019A B86F            	   326:    extu   r8, 27                 # post: drop GPIO 27-31, tag, store, ring (see the first read path)
+00:0000019C A84D            	   327:    or     r8, r10
+00:0000019E 28A00B0F        	   328:    st     r8, (r1, r11)
+00:000001A2 D809            	   329:    st     r8, (r13)              # ring doorbell
+00:000001A4 6237            	   330:    st     r2, GPSET0_offset(r6)  # set external output enable high
+00:000001A6 4AE800000008    	   331:    add    r10, TAG_STEP
+00:000001AC 1B62            	   332:    add    r11, 1
+00:000001AE 3B6E            	   333:    extu   r11, 3
+00:000001B0 7F9EA0FF        	   334:    b      nOE_Poll_loop
 
 
 Symbols by name:
@@ -316,24 +356,28 @@ Poll_access_low                  A:00000020
 Poll_loop                        A:00000020
 RnW                              S:0000000A
 TAG_STEP                         S:08000000
-bytenotwrittento                 A:00000114
-nOE_Poll_access_low              A:000000C2
-nOE_Poll_loop                    A:000000C0
-nOE_waitforclkhigh               A:000000E0
-nOE_waitforclkhighloop           A:000000E0
-nOE_waitforclklow                A:000000D2
-nOE_waitforclklow2loop           A:00000128
-nOE_waitforclkloww2              A:00000138
-nOE_writecycle                   A:00000136
+bytenotwrittento                 A:0000016A
+havebyte                         A:00000082
+nOE_Poll_access_low              A:000000F2
+nOE_Poll_loop                    A:000000F0
+nOE_havebyte                     A:00000152
+nOE_seenclkhigh                  A:00000138
+nOE_waitforclkhigh               A:00000110
+nOE_waitforclkhighloop           A:00000120
+nOE_waitforclklow                A:00000102
+nOE_waitforclklow2loop           A:00000180
+nOE_waitforclkloww2              A:00000192
+nOE_writecycle                   A:00000190
 nPCFC                            S:00000018
 nPCFD                            S:00000019
-use_nOE                          A:000000B0
-waitforclkhigh                   A:00000040
-waitforclkhighloop               A:00000040
+seenclkhigh                      A:00000068
+use_nOE                          A:000000E0
+waitforclkhigh                   A:0000003C
+waitforclkhighloop               A:00000050
 waitforclklow                    A:0000002E
-waitforclklow2loop               A:00000080
-waitforclkloww2                  A:00000090
-writecycle                       A:00000090
+waitforclklow2loop               A:000000A6
+waitforclkloww2                  A:000000C0
+writecycle                       A:000000C0
 
 Symbols by value:
 00000000 GPFSEL0_offset
@@ -352,21 +396,25 @@ Symbols by value:
 00000028 GPCLR0_offset
 0000002E waitforclklow
 00000034 GPLEV0_offset
-00000040 waitforclkhigh
-00000040 waitforclkhighloop
-00000080 waitforclklow2loop
-00000090 waitforclkloww2
-00000090 writecycle
-000000B0 use_nOE
-000000C0 nOE_Poll_loop
-000000C2 nOE_Poll_access_low
-000000D2 nOE_waitforclklow
-000000E0 nOE_waitforclkhigh
-000000E0 nOE_waitforclkhighloop
-00000114 bytenotwrittento
-00000128 nOE_waitforclklow2loop
-00000136 nOE_writecycle
-00000138 nOE_waitforclkloww2
+0000003C waitforclkhigh
+00000050 waitforclkhighloop
+00000068 seenclkhigh
+00000082 havebyte
+000000A6 waitforclklow2loop
+000000C0 waitforclkloww2
+000000C0 writecycle
+000000E0 use_nOE
+000000F0 nOE_Poll_loop
+000000F2 nOE_Poll_access_low
+00000102 nOE_waitforclklow
+00000110 nOE_waitforclkhigh
+00000120 nOE_waitforclkhighloop
+00000138 nOE_seenclkhigh
+00000152 nOE_havebyte
+0000016A bytenotwrittento
+00000180 nOE_waitforclklow2loop
+00000190 nOE_writecycle
+00000192 nOE_waitforclkloww2
 08000000 TAG_STEP
 7E00B844 GPU_ARM_DBELL
 7E200000 GPFSEL0

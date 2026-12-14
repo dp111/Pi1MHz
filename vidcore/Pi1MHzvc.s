@@ -22,14 +22,14 @@
 #  r4 - debug output control
 #  r5 - debug pin mask (0 = no debug  xx= debug pin e.g 1<<21)
 #  r6 - GPFSEL0 constant
-#  r7 -
+#  r7 - temp: address word index of the latest sample
 #  r8 - temp
 #  r9 -
 # r10 -
 # r11 -
 # r12 - GPIO pins value
 # r13 - pointer to doorbell register
-# r14 -
+# r14 - word index of the window word loaded into r8
 # r15 -
 
 # GPIO registers
@@ -116,20 +116,33 @@ waitforclklow:                   # wait for extra half cycle to end
    btst   r12, CLK
    bne    waitforclklow
 
-.balignw 16,1 # Align with nops
+# Load the window word ONCE per address, in the low phase.  A window load takes
+# ~52 ns, up to ~235 ns while the ARM writes the window, and a GPLEV load issued
+# after it waits for it; loading on every pass delayed both the rise detection
+# and the data (BREAK/rb4 failures on the 1MHz bus).  AN003: the address is valid
+# >= 300 ns and the select >= 250 ns before 1MHzE rises, but not necessarily in
+# that order, so the address is re-sampled on every pass and the word reloaded
+# if it moved; the high sample is checked once more below.
 waitforclkhigh:
+   lsr    r14, r12, ADDRBUS_SHIFT+1
+   extu   r14, ADDRESSBUS_WIDTH-1  # word index of the loaded word
+   ld     r8, (r0,r14)            # get byte to write out
+.balignw 16,1 # Align with nops
 waitforclkhighloop:
-   LSR    r8, r12,ADDRBUS_SHIFT+1
    ld     r12, GPLEV0_offset(r6)
-   extu   r8, ADDRESSBUS_WIDTH-1   # bmask Isolate address bus
-   ld     r8, (r0,r8)            # get byte to write out
-
    btst   r12, CLK
+   bne    seenclkhigh
+   lsr    r7, r12, ADDRBUS_SHIFT+1
+   extu   r7, ADDRESSBUS_WIDTH-1
+   cmp    r7, r14
    beq    waitforclkhighloop
+   mov    r14, r7                # the address moved: load the new word
+   ld     r8, (r0,r14)
+   b      waitforclkhighloop
 
 # seen rising edge of CLK
 # so address bus has now been setup
-
+seenclkhigh:
    btst   r12, nPCFC
    btstne r12, nPCFD
    bne    Poll_loop
@@ -140,6 +153,13 @@ waitforclkhighloop:
    btst   r12, RnW
   # lsl    r8, DATASHIFT
    beq    writecycle
+
+   lsr    r7, r12, ADDRBUS_SHIFT+1  # the address at the rise is the valid one
+   extu   r7, ADDRESSBUS_WIDTH-1
+   cmp    r7, r14
+   beq    havebyte
+   ld     r8, (r0,r7)            # late (out of spec), but the right byte
+havebyte:
 
    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
@@ -217,20 +237,33 @@ nOE_waitforclklow:                   # wait for extra half cycle to end
    btst   r12, CLK
    bne    nOE_waitforclklow
 
-.balignw 16,1 # Align with nops
+# Load the window word ONCE per address, in the low phase.  A window load takes
+# ~52 ns, up to ~235 ns while the ARM writes the window, and a GPLEV load issued
+# after it waits for it; loading on every pass delayed both the rise detection
+# and the data (BREAK/rb4 failures on the 1MHz bus).  AN003: the address is valid
+# >= 300 ns and the select >= 250 ns before 1MHzE rises, but not necessarily in
+# that order, so the address is re-sampled on every pass and the word reloaded
+# if it moved; the high sample is checked once more below.
 nOE_waitforclkhigh:
+   lsr    r14, r12, ADDRBUS_SHIFT+1
+   extu   r14, ADDRESSBUS_WIDTH-1  # word index of the loaded word
+   ld     r8, (r0,r14)            # get byte to write out
+.balignw 16,1 # Align with nops
 nOE_waitforclkhighloop:
-   LSR    r8, r12,ADDRBUS_SHIFT+1
    ld     r12, GPLEV0_offset(r6)
-   extu   r8, ADDRESSBUS_WIDTH-1   # bmask Isolate address bus
-   ld     r8, (r0,r8)            # get byte to write out
-
    btst   r12, CLK
+   bne    nOE_seenclkhigh
+   lsr    r7, r12, ADDRBUS_SHIFT+1
+   extu   r7, ADDRESSBUS_WIDTH-1
+   cmp    r7, r14
    beq    nOE_waitforclkhighloop
+   mov    r14, r7                # the address moved: load the new word
+   ld     r8, (r0,r14)
+   b      nOE_waitforclkhighloop
 
 # seen rising edge of CLK
 # so address bus has now been setup
-
+nOE_seenclkhigh:
    btst   r12, nPCFC
    btstne r12, nPCFD
    bne    nOE_Poll_loop
@@ -241,6 +274,13 @@ nOE_waitforclkhighloop:
    btst   r12, RnW
    #lsl    r8, DATASHIFT
    beq    nOE_writecycle
+
+   lsr    r7, r12, ADDRBUS_SHIFT+1  # the address at the rise is the valid one
+   extu   r7, ADDRESSBUS_WIDTH-1
+   cmp    r7, r14
+   beq    nOE_havebyte
+   ld     r8, (r0,r7)            # late (out of spec), but the right byte
+nOE_havebyte:
 
    btst   r12, ADDRBUS_SHIFT     # select which 16bits hold the data
    lsrne  r8, 16 - DATASHIFT     # High 16 bits to low 16 bits with databus shift
