@@ -295,6 +295,26 @@ uint32_t Pi1MHz_nIRQ_diag(void);   /* assert mask | pin-level<<31, for /status *
 
 void Pi1MHz_SetnNMI(bool nmi);
 
+/* When a write to the bus window reaches the Beeb (early read, e26cff73).
+   The VPU loads the window word for a FRED/JIM read ONCE, as soon as the
+   address appears in the 1MHzE low phase, and reloads it at the rise only
+   if the address has moved.  So a byte the ARM writes after that load - in
+   the last ~0.3-0.5 us before the rise, the time the address is valid
+   before 1MHzE rises (INFERRED from the loop and Acorn AN003) - is NOT seen
+   by that read: the Beeb gets the old byte, and the new one from its next
+   read of the address.  The old loop reloaded every pass, so its cut-off
+   was one pass (tens of ns) before the rise.
+   - Polled registers (SCSI status, handshakes) are unaffected: the Beeb
+     reads again.
+   - A response the Beeb reads in its very next cycle after the write that
+     triggers it is not guaranteed; nothing may rely on that.  The case that
+     shows it is a JIM page select (&FCFF) read straight away at &FD00: the
+     page copy (Pi1MHz_MemoryWritePage) loses the race at the top of the
+     page.  MEASURED on a BBC B + Zero 2 W, 10 passes idle: master 2055
+     stale bytes from index &D7, early read 5561 from &A7; with 2 PHA/PLA
+     pairs between the select and the read, 0 on both.  The VFS ROM waits
+     2 pairs after its BREAK page select for this reason (VFS 2.03).
+   Design and measurements: docs/dev/vpu-loop-v3.md (../Pi1MHz-pw). */
 void Pi1MHz_MemoryWrite(uint32_t addr, uint8_t data);
 /* For callers already in FIQ context ONLY (FRED/JIM callbacks): skips the
    interrupt mask, which FIQ-in-FIQ makes redundant.  From the main loop it
