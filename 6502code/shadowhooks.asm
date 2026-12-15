@@ -140,8 +140,9 @@ ORG IMG_BASE
     BNE sh_sent
     TYA                      ; the text after "SR"
     PHA
-.sh_cli_cr                   ; its CR (the MOS ran it, so there is one)
-.shr16 JSR sh_ch
+.sh_cli_cr                   ; its CR - unless the command wrote over its
+.shr16 JSR sh_ch             ; own text (*SRREAD can): Z = Y wrapped, a
+    BEQ sh_cli_nocr          ; whole page with no CR, so no report
     CMP #13
     BNE sh_cli_cr
 .shr17 STY sh_lim+1          ; sent to and with it
@@ -174,6 +175,8 @@ ORG IMG_BASE
     LDA #&FD : SEND
     LDX #7                   ; and seven more
     BNE sh_bytes             ; always
+.sh_cli_nocr
+    PLA                      ; the "SR" index the CR search kept
 .sh_sent
     PLA
     TAY
