@@ -2090,7 +2090,7 @@ static void filesystemGeometryFromImage(uint8_t lunNumber)
       if (filesystemState.fsLunStatus[lunNumber]) {
          lunFileSize = (uint32_t)f_size(&filesystemState.fileObject[lunNumber]);
       } else {
-         char datName[48];
+         char datName[40 + FILESYSTEM_FOLDER_MAX];   /* "N:" + the folder + the LUN file */
          FILINFO fno;
          fsLunFilePath(lunNumber, "dat", datName, sizeof(datName));
          if (fsr_stat(datName, &fno) == FR_OK)
