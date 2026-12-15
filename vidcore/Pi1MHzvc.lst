@@ -141,8 +141,8 @@ Source: "Pi1MHzvc.s"
 00:0000005A 876E            	   136:    extu   r7, ADDRESSBUS_WIDTH-1
 00:0000005C E74A            	   137:    cmp    r7, r14
 00:0000005E 7918            	   138:    beq    waitforclkhighloop
-00:00000060 7E40            	   139:    mov    r14, r7                # the address moved: load the new word
-00:00000062 08A00E07        	   140:    ld     r8, (r0,r14)
+00:00000060 08A00707        	   139:    ld     r8, (r0,r7)            # the address moved: load the new word
+00:00000064 7E40            	   140:    mov    r14, r7
 00:00000066 751F            	   141:    b      waitforclkhighloop
                             	   142: 
                             	   143: # seen rising edge of CLK
@@ -262,8 +262,8 @@ Source: "Pi1MHzvc.s"
 00:0000012A 876E            	   257:    extu   r7, ADDRESSBUS_WIDTH-1
 00:0000012C E74A            	   258:    cmp    r7, r14
 00:0000012E 7918            	   259:    beq    nOE_waitforclkhighloop
-00:00000130 7E40            	   260:    mov    r14, r7                # the address moved: load the new word
-00:00000132 08A00E07        	   261:    ld     r8, (r0,r14)
+00:00000130 08A00707        	   260:    ld     r8, (r0,r7)            # the address moved: load the new word
+00:00000134 7E40            	   261:    mov    r14, r7
 00:00000136 751F            	   262:    b      nOE_waitforclkhighloop
                             	   263: 
                             	   264: # seen rising edge of CLK

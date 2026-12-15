@@ -136,8 +136,8 @@ waitforclkhighloop:
    extu   r7, ADDRESSBUS_WIDTH-1
    cmp    r7, r14
    beq    waitforclkhighloop
-   mov    r14, r7                # the address moved: load the new word
-   ld     r8, (r0,r14)
+   ld     r8, (r0,r7)            # the address moved: load the new word
+   mov    r14, r7
    b      waitforclkhighloop
 
 # seen rising edge of CLK
@@ -257,8 +257,8 @@ nOE_waitforclkhighloop:
    extu   r7, ADDRESSBUS_WIDTH-1
    cmp    r7, r14
    beq    nOE_waitforclkhighloop
-   mov    r14, r7                # the address moved: load the new word
-   ld     r8, (r0,r14)
+   ld     r8, (r0,r7)            # the address moved: load the new word
+   mov    r14, r7
    b      nOE_waitforclkhighloop
 
 # seen rising edge of CLK
