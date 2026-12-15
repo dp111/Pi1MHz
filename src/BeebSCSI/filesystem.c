@@ -466,16 +466,16 @@ static enum { CHOICE_CONFIG, CHOICE_SD, CHOICE_USB, CHOICE_SMB } fsStorageChoice
 static bool     fsRootBooted;          /* the first reset has set the wait */
 static uint64_t fsRootWaitUntil;     /* 64-bit: never wraps back into the window */
 
-/* beeb_folder: read with the storage at each reset.  A name FatFs and the
-   share would both refuse stands in for a bad setting, so the Beeb's files
-   fail rather than land in the volume's root. */
+/* beeb_folder: read with the storage at each reset.  A bad setting becomes
+   FILESYSTEM_REFUSED_PATH, so the Beeb's files fail rather than land in the
+   volume's root. */
 static char fsFolder[FILESYSTEM_FOLDER_MAX];
 static enum { FOLDER_NONE, FOLDER_UNCHECKED, FOLDER_OK, FOLDER_MISSING, FOLDER_BAD } fsFolderState;
 static uint8_t fsFolderGen;
-static const char fsFolderBad[] = "/\x7f";
 
-/* "Games", "\Games\Sub\", "//Games/" -> "/Games", "/Games/Sub"; "" or "/"
-   -> "".  False for ".", "..", "...", a drive ("1:"), or too long. */
+/* "Games", "\Games\Sub\", "//Games/", "Games." -> "/Games", "/Games/Sub";
+   "" or "/" -> "".  False for ".", "..", "...", a drive ("1:"), a "~", or
+   too long. */
 static bool filesystemFolderNormalise(const char *in, char *out, size_t size)
 {
    size_t len = 0;
@@ -494,7 +494,14 @@ static bool filesystemFolderNormalise(const char *in, char *out, size_t size)
       for (size_t i = 0; i < cl; i++)
          if (in[i] != '.' && in[i] != ' ')
             dots = false;
-      if (dots || memchr(in, ':', cl) != NULL || len + 1u + cl + 1u > size)
+      /* FatFs drops a part's trailing dots and spaces, so "Games." opens
+         "Games": keep the name it opens, or the busy checks (which compare
+         names) miss the folder.  "~" is refused: "GAMES~1" can be another
+         spelling of a long name, which no compare could see. */
+      while (cl > 0u && (in[cl - 1u] == '.' || in[cl - 1u] == ' '))
+         cl--;
+      if (dots || memchr(in, ':', cl) != NULL || memchr(in, '~', cl) != NULL ||
+          len + 1u + cl + 1u > size)
          return false;
       out[len++] = '/';
       memcpy(&out[len], in, cl);
@@ -511,7 +518,7 @@ static void filesystemFolderReset(void)
    const char *cfg = config_get("beeb_folder");
    bool ok = filesystemFolderNormalise(cfg != NULL ? cfg : "", f, sizeof f);
    if (!ok)
-      strcpy(f, fsFolderBad);
+      strcpy(f, FILESYSTEM_REFUSED_PATH);
    if (strcmp(f, fsFolder) != 0)
       fsFolderGen++;
    strcpy(fsFolder, f);

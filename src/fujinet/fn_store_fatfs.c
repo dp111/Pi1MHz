@@ -51,7 +51,7 @@ static const char *on_storage(const char *path, char *buf, size_t size)
 {
    if (filesystemStoragePath(path, buf, size))
       return buf;
-   return filesystemStorageFolder()[0] != '\0' ? "/\x7f" : path;
+   return filesystemStorageFolder()[0] != '\0' ? FILESYSTEM_REFUSED_PATH : path;
 }
 
 /* May the Beeb change this path on the card? */

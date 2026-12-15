@@ -20,6 +20,7 @@ bool filesystemPathOnCard(const char *path);
 bool filesystemPiFolder(const char *path);
 bool filesystemNamesVolume(const char *path);
 #define FILESYSTEM_FOLDER_MAX 64u
+#define FILESYSTEM_REFUSED_PATH "/?"
 const char *filesystemStorageFolder(void);
 uint8_t filesystemStorageFolderGen(void);
 bool filesystemHostToBeeb(const char *host, char *buf, size_t size);

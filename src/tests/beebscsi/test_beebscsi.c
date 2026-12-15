@@ -2714,6 +2714,38 @@ static void test_beeb_folder(void)
    st = filesystemStorageFolderState();
    check("beeb_folder \"/... \": not a folder name", st && !strncmp(st, "NOT A FOLDER", 12), st ? st : "-");
 
+   /* trailing dots and spaces are dropped, as FatFs drops them: "/BF. "
+      is "/BF", so the host checks still see LUN 0 in it (review 12-15) */
+   cfg_folder = "/BF. ";
+   cfg_storage = NULL;
+   stop_all();
+   filesystemReset();
+   filesystemSetLunDirectory(1, 0);
+   started = filesystemSetLunStatus(0, true);
+   bool dot_busy = filesystemHostPathBusy("/BF/BeebSCSI0/scsi0.dat");
+   snprintf(why, sizeof why, "folder \"%s\", started %d, busy %d", filesystemStorageFolder(), started, dot_busy);
+   check("beeb_folder \"/BF. \": the folder FatFs opens, \"/BF\", and its LUN busy",
+         !strcmp(filesystemStorageFolder(), "/BF") && started && dot_busy, why);
+
+   /* a "~" may be another spelling of a long name: refused, and the stand-in
+      is a name FatFs and the share both refuse */
+   cfg_folder = "/GAMES~1";
+   stop_all();
+   filesystemReset();
+   st = filesystemStorageFolderState();
+   snprintf(why, sizeof why, "state %s, folder \"%s\"", st ? st : "-", filesystemStorageFolder());
+   check("beeb_folder \"/GAMES~1\": not a folder name, stands in as \"/?\"",
+         st && !strncmp(st, "NOT A FOLDER", 12) && !strcmp(filesystemStorageFolder(), "/?"), why);
+
+   /* the Pi's own folder stays at the card's root, and FujiNet names it
+      there: its host path is the Beeb's (review 12-15) */
+   cfg_folder = "/BF";
+   stop_all();
+   filesystemReset();
+   bool pi = filesystemHostToBeeb("/Pi1MHz/test.ssd", h1, sizeof h1);
+   snprintf(why, sizeof why, "%d %s", pi, h1);
+   check("beeb_folder: /Pi1MHz host paths are the Beeb's own", pi && !strcmp(h1, "/Pi1MHz/test.ssd"), why);
+
    /* "/" or empty: no folder, the card's root as before */
    cfg_folder = "/";
    stop_all();

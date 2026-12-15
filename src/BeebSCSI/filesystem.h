@@ -115,6 +115,10 @@ bool filesystemNamesVolume(const char *path);
    folder and a path naming its own volume stay where they are.  A folder
    that is not there is not made: the Beeb's files fail until it is. */
 #define FILESYSTEM_FOLDER_MAX 64u               /* with its NUL */
+/* A path that must fail stands in as this: a wildcard, which FatFs
+   (FR_INVALID_NAME) and every SMB server refuse in a name.  Not 0x7F,
+   which NTFS and Samba take as a name's character. */
+#define FILESYSTEM_REFUSED_PATH "/?"
 const char *filesystemStorageFolder(void);
 /* Changes when a reset reads a different folder: a file kept open across
    a reset by its Beeb path (fat_service) is not reopened in another. */
@@ -123,7 +127,7 @@ uint8_t filesystemStorageFolderGen(void);
 const char *filesystemStorageFolderState(void);
 /* A card path as the Beeb names it under the folder: "/" for the folder,
    or any folder above it, which hold all the Beeb's files; false for a
-   path outside it.  With no folder, the path itself. */
+   path outside it.  With no folder, or in /Pi1MHz, the path itself. */
 bool filesystemHostToBeeb(const char *host, char *buf, size_t size);
 
 bool filesystemMount(void);

@@ -77,7 +77,9 @@ bool filesystemStoragePath(const char *path, char *buf, size_t size)
 bool filesystemHostToBeeb(const char *host, char *buf, size_t size)
 {
    const char *folder = filesystemStorageFolder();
-   if (folder[0] == '\0') {
+   /* the Pi's own folder stays at the card's root, and the Beeb names it
+      there too (filesystemStoragePath) */
+   if (folder[0] == '\0' || filesystemPiFolder(host)) {
       int n = snprintf(buf, size, "%s", host);
       return n >= 0 && (size_t)n < size;
    }

@@ -265,7 +265,7 @@ static bool fat_own_cwd(void)
    last part matches is hidden; so is one too long to resolve.  Hiding a
    same-named file on a USB drive or the share is harmless, missing the
    real one is not. */
-static const char fat_private_bad[] = "/\x7f";
+static const char fat_private_bad[] = FILESYSTEM_REFUSED_PATH;
 static FRESULT fat_getcwd(char *buf, UINT len);
 
 static bool fat_private_test(const char *canon, bool dir)
