@@ -53,7 +53,7 @@ SCSIJUKE=0          # start with the /BeebSCSI0 disc set
 watchdog=10         # auto-reboot the Pi if it ever locks up
 ```
 
-The shipped `Pi1MHz.cfg` contains a commented-out example of most keys.
+The shipped `Pi1MHz.cfg` contains a commented-out example of every key, in the same sections and order as helper 1's editor.
 
 ---
 
