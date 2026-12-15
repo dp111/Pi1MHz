@@ -342,9 +342,12 @@ config.txt: one os_prefix=debug/ line boots the debug kernel on every Pi.
 TinyUSB and libsmb2 updated from upstream.
 
 v.1.42
-Screen redirector: helper 2 follows the Master's shadow screens on HDMI - shadow MODEs, OSBYTE 112-114, and screens saved and restored with *SRWRITE, *SRREAD and OSWORD &42, pseudo-addressed ones included (as Domesday's message box and map do). It raises PAGE by two pages for its hooks (*SRWRITE/*SRREAD are followed in their full +length form); helper 24 is the redirector without them, PAGE unchanged (and what helper 2 runs on a BBC B or B+).
+Screen redirector: helper 2 follows the Master's shadow screens on HDMI - shadow MODEs, OSBYTE 112-114, and screens saved and restored with *SRWRITE, *SRREAD and OSWORD &42, pseudo-addressed ones included (as Domesday's message box and map do). It raises PAGE by one page for its hooks; *SRWRITE/*SRREAD are followed in every form (+length or end address, abbreviations, any case); helper 24 is the redirector without them, PAGE unchanged (and what helper 2 runs on a BBC B or B+).
 Screen redirector: hardware scrolls, CLS and MODE changes keep the hidden screen as the Beeb has it, MODE 3 and 6 included.
 Screen redirector: helper 2 installs from the VFS ROM's reset call on a Master without a Tube, and refuses a PAGE one page above OSHWM rather than overwrite the program.
+1MHz bus: the Pi fetches a read's byte once per address, early in the cycle - BREAK and JIM reads no longer fail on a Pi 3B+ under network or SD load.
+VFS ROM 2.03: waits a moment after selecting helper page 2 at BREAK, so a Zero W no longer stops at the MOS "*" prompt.
+beeb_folder=/Games: one Pi1MHz.cfg key puts the Beeb's root (discs, MMFS, FujiNet, recordings, Transfer) in a folder on the card, drive or share.
 Helper 1: a status page on the Beeb (firmware, WiFi, IP address, storage, discs, devices) and an editor for Pi1MHz.cfg - every key with its help, default and allowed values; passwords are never shown.
 config_private=1: the files holding the passwords (Pi1MHz.cfg, WiFi.profile) are hidden from the Beeb and, without a web login, from the web; helper 1 then saves nothing.
 Config: a missing Pi1MHz.cfg falls back to Pi1MHz.cfg.bak (a power cut during a save); up to 160 keys are read (was 96).
